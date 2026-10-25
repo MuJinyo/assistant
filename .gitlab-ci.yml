@@ -50,6 +50,7 @@ workflow:
     # 功能分支创建或更新 MR 时，会走这一条。
     # MR 流水线只做检查和构建，部署 job 的分支条件不会命中，
     # 因此合并前不会发布到服务器。
+    #普通分支push不会触发流水线
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
 
     # 第二种情况：普通推送正好落在三个环境分支上。
