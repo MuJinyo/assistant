@@ -17,9 +17,9 @@
 | `staging` | staging | `/opt/deploy/apps/zhushou/frontend/staging` | `zhushou-backend-staging` |
 | `main` | production | `/opt/deploy/apps/zhushou/frontend/production` | `zhushou-backend-production` |
 
-Caddy 从各环境静态目录提供用户页和 `/admin/` 管理页，并把 `/api` 和语音 WebSocket 转发到对应 Node 容器。线上入口是 `https://app.mj.ihoey.com`，staging 入口是 `https://staging.app.mj.ihoey.com`。前端 API 使用同源相对路径，不需要额外的 CORS 配置。
+Caddy 从各环境静态目录提供用户页和 `/admin/` 管理页，并把 `/api` 和语音 WebSocket 转发到对应 Node 容器。线上入口是 `https://app.mj.ihoey.com`，staging 入口是 `https://stage.app.mj.ihoey.com`，development 入口是 `https://dev.app.mj.ihoey.com`。前端 API 使用同源相对路径，不需要额外的 CORS 配置。
 
-服务器上的 Caddy Compose 配置对应仓库中的 `docker/caddy.compose.yml`，需要同时挂载 production 和 staging 静态目录。
+服务器上的 Caddy Compose 配置对应仓库中的 `docker/caddy.compose.yml`，需要同时挂载 production、staging 和 development 静态目录。
 
 ## GitLab 项目变量
 

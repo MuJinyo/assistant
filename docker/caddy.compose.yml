@@ -10,6 +10,7 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - /opt/deploy/apps/zhushou/frontend/production:/srv:ro
       - /opt/deploy/apps/zhushou/frontend/staging:/srv-staging:ro
+      - /opt/deploy/apps/zhushou/frontend/development:/srv-development:ro
     networks:
       - edge
 

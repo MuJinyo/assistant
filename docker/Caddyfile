@@ -22,7 +22,7 @@ app.mj.ihoey.com {
 	}
 }
 
-staging.app.mj.ihoey.com {
+stage.app.mj.ihoey.com {
 	# staging 的 API 与语音 WebSocket 转发到独立后端容器。
 	@api path /api /api/*
 	handle @api {
@@ -40,6 +40,29 @@ staging.app.mj.ihoey.com {
 	# 其他路径属于用户前端，支持 Vite 单页应用的路由回退。
 	handle {
 		root * /srv-staging
+		try_files {path} {path}/ /index.html
+		file_server
+	}
+}
+
+dev.app.mj.ihoey.com {
+	# development 的 API 与语音 WebSocket 转发到独立后端容器。
+	@api path /api /api/*
+	handle @api {
+		reverse_proxy zhushou-backend-development:3000
+	}
+
+	# 管理后台静态文件位于 /admin，未命中具体文件时回退到其单页入口。
+	@admin path /admin /admin/*
+	handle @admin {
+		root * /srv-development
+		try_files {path} {path}/ /admin/index.html
+		file_server
+	}
+
+	# 其他路径属于用户前端，支持 Vite 单页应用的路由回退。
+	handle {
+		root * /srv-development
 		try_files {path} {path}/ /index.html
 		file_server
 	}
