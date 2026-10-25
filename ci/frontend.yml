@@ -7,12 +7,9 @@
     - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$REMOTE_DIR'"
     # --delete 只清理当前环境的静态目录，避免遗留旧版文件。
     - rsync -az --delete -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" "$CI_PROJECT_DIR/public/" "$DEPLOY_USER@$DEPLOY_HOST:$REMOTE_DIR/"
-    - |
-      # 生产域名由已有 Caddy 提供；发布生产前端后更新 Caddy 配置并热加载。
-      if [ "$DEPLOY_ENVIRONMENT" = production ]; then
-        rsync -az -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" "$CI_PROJECT_DIR/docker/Caddyfile" "$DEPLOY_USER@$DEPLOY_HOST:/opt/deploy/caddy/Caddyfile"
-        ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "docker compose -f /opt/deploy/caddy/compose.yaml exec -T caddy caddy reload --config /etc/caddy/Caddyfile"
-      fi
+    # 同一份 Caddy 配置包含全部环境，任环境发布后热加载即可生效。
+    - rsync -az -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" "$CI_PROJECT_DIR/docker/Caddyfile" "$DEPLOY_USER@$DEPLOY_HOST:/opt/deploy/caddy/Caddyfile"
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "docker compose -f /opt/deploy/caddy/compose.yaml exec -T caddy caddy reload --config /etc/caddy/Caddyfile"
   environment:
     name: $DEPLOY_ENVIRONMENT
   # 同一环境的发布任务排队执行，避免同时同步造成文件不完整。

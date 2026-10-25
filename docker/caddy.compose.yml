@@ -1,0 +1,23 @@
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /opt/deploy/apps/zhushou/frontend/production:/srv:ro
+      - /opt/deploy/apps/zhushou/frontend/staging:/srv-staging:ro
+    networks:
+      - edge
+
+volumes:
+  caddy_data:
+  caddy_config:
+
+networks:
+  edge:
+    external: true
+    name: app-edge
