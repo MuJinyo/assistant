@@ -3,7 +3,7 @@
   stage: deploy
   image: alpine:3.21 #超级轻量的 Linux 操作系统，专门用来做 Docker 容器
   before_script:
-    # Docker 写层偶发返回 I/O error，重试安装部署工具。
+    # Docker 写层偶发返回 I/O error，重试安装部署工具。安装依赖，尝试用 apk 安装这几个包，如果安装失败，**最多重试 3 次**
     - |
       attempt=1
       until apk add --no-cache openssh-client rsync curl jq; do
@@ -13,21 +13,24 @@
         attempt=$((attempt + 1))
         sleep 2
       done
-    # 检查前后端共用的 GitLab 部署变量。
+    # 检查前后端共用的 GitLab 部署变量。 部署相关的env gitlab-》ci/cd->变量 比如有：秘钥，服务器用户名密码，目录。然后runner的时候，会自动注入
     - ': "${DEPLOY_HOST:?Set the GitLab CI/CD variable DEPLOY_HOST}"'
     - ': "${DEPLOY_USER:?Set the GitLab CI/CD variable DEPLOY_USER}"'
     - ': "${DEPLOY_ROOT:?Set the GitLab CI/CD variable DEPLOY_ROOT}"'
-    - mkdir -p "$HOME/.ssh"
+    - mkdir -p "$HOME/.ssh" # 在runner里新建一个文件夹  本地目录echo $HOME得到/Users/mujin
+    # job 容器里的 localhost 指向容器自身，本机 GitLab 固定通过 Docker 宿主访问。
+    - GITLAB_API_URL="http://host.docker.internal:8929/api/v4"
     # 部署密钥与服务器 host key 存在 GitLab Secure Files，不进入仓库。
+    #`>-` 是 yaml 换行写法，这整段是**一条命令**
     - >-
-      SECURE_FILES="$(curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/secure_files")"
+      SECURE_FILES="$(curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$GITLAB_API_URL/projects/$CI_PROJECT_ID/secure_files")"
     - SSH_KEY_ID="$(printf '%s' "$SECURE_FILES" | jq -r '.[] | select(.name == "zhushou-gitlab-ci-key") | .id' | head -n 1)"
     - SSH_HOSTS_ID="$(printf '%s' "$SECURE_FILES" | jq -r '.[] | select(.name == "zhushou-known-hosts") | .id' | head -n 1)"
     - ': "${SSH_KEY_ID:?Upload zhushou-gitlab-ci-key to GitLab Secure Files}"'
     - ': "${SSH_HOSTS_ID:?Upload zhushou-known-hosts to GitLab Secure Files}"'
     # SSH 连接只接受 Secure Files 中保存的服务器公钥。
     - >-
-      curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/secure_files/$SSH_KEY_ID/download" --output "$HOME/.ssh/id_ed25519"
+      curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$GITLAB_API_URL/projects/$CI_PROJECT_ID/secure_files/$SSH_KEY_ID/download" --output "$HOME/.ssh/id_ed25519"
     - >-
-      curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/secure_files/$SSH_HOSTS_ID/download" --output "$HOME/.ssh/known_hosts"
+      curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$GITLAB_API_URL/projects/$CI_PROJECT_ID/secure_files/$SSH_HOSTS_ID/download" --output "$HOME/.ssh/known_hosts"
     - chmod 600 "$HOME/.ssh/id_ed25519" "$HOME/.ssh/known_hosts"
