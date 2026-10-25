@@ -22,7 +22,7 @@ quality: # 代码质量检查任务
     - corepack enable # 先写这两行，然后就能使用pnpm了
     - corepack prepare pnpm@12.15.0 --activate # 安装并启用指定版本的 pnpm
     - pnpm install --frozen-lockfile # 按锁文件安装依赖，不修改锁文件,解决本地和ci依赖不一致的问题 装node_modules
-  script: # 执行脚本
+  script: # 执行脚本 pnpm后面跟的是package.json里面的脚本
     - pnpm lint # 检查代码风格和潜在问题
     - pnpm typecheck # 执行 TypeScript 类型检查
     - pnpm test # 运行项目测试
@@ -77,7 +77,7 @@ docker-compose: # 临时构建并启动 Compose，验证集成状态后清理
     - docker compose -f docker-compose.release.yml down --remove-orphans || true # 停止并清理临时 Compose 容器
 .deploy-template: &deploy-template # 定义三个环境共用的远程 Docker Compose 部署步骤
   stage: deploy # 将部署任务放在最后一个阶段
-  image: alpine:3.21 # 使用 Alpine 镜像运行 SSH 和 rsync 客户端
+  image: alpine:3.21 # 使用 Alpine 镜像运行 SSH 和 rsync 客户端; rsync拷贝，将我的代码拷贝到远程
   before_script: # 准备 SSH 凭证并检查部署变量
     - apk add --no-cache openssh-client rsync # 安装 SSH 和文件同步工具
     - ': "${DEPLOY_HOST:?请设置 CI/CD 变量 DEPLOY_HOST}"' # 检查远程服务器地址

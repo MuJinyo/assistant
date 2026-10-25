@@ -1,27 +1,6 @@
 # 前端部署模板：web 与 admin 一起构建，但分别落到网站根目录和 /admin。
 .frontend-deploy-template:
-  stage: deploy
-  image: alpine:3.21
-  before_script:
-    # 安装 SSH/同步工具，并检查必需的 GitLab 部署变量。
-    - apk add --no-cache openssh-client rsync curl jq
-    - ': "${DEPLOY_HOST:?Set the GitLab CI/CD variable DEPLOY_HOST}"'
-    - ': "${DEPLOY_USER:?Set the GitLab CI/CD variable DEPLOY_USER}"'
-    - ': "${DEPLOY_ROOT:?Set the GitLab CI/CD variable DEPLOY_ROOT}"'
-    - mkdir -p "$HOME/.ssh"
-    # 从 GitLab Secure Files 取出部署私钥和已核验的服务器 host key。
-    - >-
-      SECURE_FILES="$(curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/secure_files")"
-    - SSH_KEY_ID="$(printf '%s' "$SECURE_FILES" | jq -r '.[] | select(.name == "zhushou-gitlab-ci-key") | .id' | head -n 1)"
-    - SSH_HOSTS_ID="$(printf '%s' "$SECURE_FILES" | jq -r '.[] | select(.name == "zhushou-known-hosts") | .id' | head -n 1)"
-    - ': "${SSH_KEY_ID:?Upload zhushou-gitlab-ci-key to GitLab Secure Files}"'
-    - ': "${SSH_HOSTS_ID:?Upload zhushou-known-hosts to GitLab Secure Files}"'
-    # 严格校验服务器身份；避免 CI 首次连接时接受未知主机。
-    - >-
-      curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/secure_files/$SSH_KEY_ID/download" --output "$HOME/.ssh/id_ed25519"
-    - >-
-      curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/secure_files/$SSH_HOSTS_ID/download" --output "$HOME/.ssh/known_hosts"
-    - chmod 600 "$HOME/.ssh/id_ed25519" "$HOME/.ssh/known_hosts"
+  extends: .deploy-base
   script:
     # 每个 Git 分支同步到自己的静态文件目录。
     - REMOTE_DIR="${DEPLOY_ROOT%/}/frontend/${DEPLOY_ENVIRONMENT}"
@@ -56,6 +35,7 @@ check-frontend:
         - pnpm-workspace.yaml
         - package.json
         - .gitlab-ci.yml
+        - ci/deploy.yml
         - ci/frontend.yml
         - docker/Caddyfile
     - if: '$CI_COMMIT_BRANCH'

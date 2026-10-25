@@ -1,29 +1,8 @@
 # 后端部署模板：通过 SSH 同步代码，在服务器上用 Compose 构建并更新 Node 服务。
 .backend-deploy-template:
-  stage: deploy
-  image: alpine:3.21
-  before_script:
-    # 安装 SSH/同步工具，并检查 GitLab 项目部署变量。
-    - apk add --no-cache openssh-client rsync curl jq
-    - ': "${DEPLOY_HOST:?Set the GitLab CI/CD variable DEPLOY_HOST}"'
-    - ': "${DEPLOY_USER:?Set the GitLab CI/CD variable DEPLOY_USER}"'
-    - ': "${DEPLOY_ROOT:?Set the GitLab CI/CD variable DEPLOY_ROOT}"'
-    - ': "${DEPLOY_ENV_ROOT:?Set the GitLab CI/CD variable DEPLOY_ENV_ROOT}"'
-    - mkdir -p "$HOME/.ssh"
-    # 部署密钥与服务器 host key 存在 GitLab Secure Files，不进入仓库。
-    - >-
-      SECURE_FILES="$(curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/secure_files")"
-    - SSH_KEY_ID="$(printf '%s' "$SECURE_FILES" | jq -r '.[] | select(.name == "zhushou-gitlab-ci-key") | .id' | head -n 1)"
-    - SSH_HOSTS_ID="$(printf '%s' "$SECURE_FILES" | jq -r '.[] | select(.name == "zhushou-known-hosts") | .id' | head -n 1)"
-    - ': "${SSH_KEY_ID:?Upload zhushou-gitlab-ci-key to GitLab Secure Files}"'
-    - ': "${SSH_HOSTS_ID:?Upload zhushou-known-hosts to GitLab Secure Files}"'
-    # SSH 连接只接受 Secure Files 中保存的服务器公钥。
-    - >-
-      curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/secure_files/$SSH_KEY_ID/download" --output "$HOME/.ssh/id_ed25519"
-    - >-
-      curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/secure_files/$SSH_HOSTS_ID/download" --output "$HOME/.ssh/known_hosts"
-    - chmod 600 "$HOME/.ssh/id_ed25519" "$HOME/.ssh/known_hosts"
+  extends: .deploy-base
   script:
+    - ': "${DEPLOY_ENV_ROOT:?Set the GitLab CI/CD variable DEPLOY_ENV_ROOT}"'
     # 每个环境拥有独立的代码目录、Compose 项目名和服务器环境变量文件。
     - REMOTE_DIR="${DEPLOY_ROOT%/}/backend/${DEPLOY_ENVIRONMENT}"
     - REMOTE_ENV_FILE="${DEPLOY_ENV_ROOT%/}/${DEPLOY_ENVIRONMENT}.env"
@@ -54,6 +33,7 @@ check-backend:
         - pnpm-workspace.yaml
         - package.json
         - .gitlab-ci.yml
+        - ci/deploy.yml
         - ci/backend.yml
     - if: '$CI_COMMIT_BRANCH'
       changes: *backend_changes

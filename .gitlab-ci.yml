@@ -38,5 +38,6 @@ default:
 
 # 前后端流水线分开维护，改动各自目录时只触发对应任务。
 include:
+  - local: ci/deploy.yml
   - local: ci/frontend.yml
   - local: ci/backend.yml
