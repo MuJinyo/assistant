@@ -1,28 +1,115 @@
-# 前端部署模板：web 与 admin 一起构建，但分别落到网站根目录和 /admin。
+# =============================================================================
+# 前端检查、构建和部署
+# =============================================================================
+# 前端包含两个 Vite 应用：
+#
+# - web：普通用户网站，最终放在服务器静态目录的根路径。
+# - admin：管理后台，最终放在服务器静态目录的 /admin/ 子路径。
+#
+# 本文件按下面的顺序工作：
+#
+# 1. check-frontend：代码检查和 TypeScript 类型检查。
+# 2. build-frontend：生成 web 和 admin 的生产构建文件。
+# 3. deploy-frontend-*：按分支把构建结果发到对应环境的服务器。
+#
+# 只有前端相关文件发生变化时才执行这些 job。
+# 如果本次提交只改了后端，前端不会白白重新检查、构建和发布。
+# =============================================================================
+
+
+# -----------------------------------------------------------------------------
+# 前端部署模板
+# -----------------------------------------------------------------------------
+# 点号开头的 .frontend-deploy-template 同样是隐藏模板：
+# 它不会自己运行，只给三个环境的发布 job 复用。
+#
+# 三个发布 job 的 SSH、rsync、Caddy 热加载步骤完全一样，
+# 真正的区别只有 DEPLOY_ENVIRONMENT：
+#
+# - development -> /frontend/development
+# - staging     -> /frontend/staging
+# - production  -> /frontend/production
 .frontend-deploy-template:
+  # 继承 ci/deploy.yml 里的公共部署准备步骤：
+  # 安装 SSH/rsync、检查变量、下载私钥和 known_hosts。
   extends: .deploy-base
+
   script:
-    # 每个 Git 分支同步到自己的静态文件目录。
+    # 拼出当前环境专用的远程静态文件目录。
+    #
+    # ${DEPLOY_ROOT%/} 的意思是：
+    # 如果 DEPLOY_ROOT 末尾有 /，先去掉它，
+    # 避免最后拼出 //frontend/staging 这样的双斜杠。
     - REMOTE_DIR="${DEPLOY_ROOT%/}/frontend/${DEPLOY_ENVIRONMENT}"
+
+    # 先登录服务器，创建当前环境的静态文件目录。
+    #
+    # SSH 参数解释：
+    # -p "$DEPLOY_PORT"：使用配置的 SSH 端口。
+    # -i ...：使用刚下载到 Runner 临时目录里的私钥。
+    # StrictHostKeyChecking=yes：服务器公钥必须与 known_hosts 完全一致。
+    # UserKnownHostsFile=...：明确指定本项目的 known_hosts 文件。
     - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$REMOTE_DIR'"
-    # --delete 只清理当前环境的静态目录，避免遗留旧版文件。
+
+    # 把当前流水线构建出的 public/ 同步到服务器。
+    #
+    # rsync 参数解释：
+    # -a：保留文件属性并递归复制。
+    # -z：传输时压缩，减少网络传输量。
+    # --delete：删除服务器目录里本次构建已经不存在的老文件。
+    #
+    # 因为每个环境使用单独的 frontend/<环境名> 目录，
+    # 所以 --delete 不会误删其他环境的网站。
     - rsync -az --delete -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" "$CI_PROJECT_DIR/public/" "$DEPLOY_USER@$DEPLOY_HOST:$REMOTE_DIR/"
-    # 同一份 Caddy 配置包含全部环境，任环境发布后热加载即可生效。
+
+    # Caddy 的一份配置文件同时包含开发、预发和生产三个域名。
+    # 因此任一环境发布时，都把仓库里的最新 Caddyfile 同步到服务器统一位置。
+    #
+    # 后面 Caddy 热加载后会再次读取这个文件，
+    # 所以三个环境的路由规则始终来自同一份配置。
     - rsync -az -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" "$CI_PROJECT_DIR/docker/Caddyfile" "$DEPLOY_USER@$DEPLOY_HOST:/opt/deploy/caddy/Caddyfile"
+
+    # 让正在运行的 Caddy 重新读取配置。
+    #
+    # exec -T 表示在 Docker 容器里执行命令，并且不分配交互终端。
+    # caddy reload 是热加载：配置正确时平滑切换，通常不需要停机。
+    # 如果新配置有语法错误，reload 会失败，job 也会变成失败状态。
     - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "docker compose -f /opt/deploy/caddy/compose.yaml exec -T caddy caddy reload --config /etc/caddy/Caddyfile"
+
+  # environment 会把这个 job 记录到 GitLab 的“环境”页面，
+  # 方便看出某个环境当前部署的是哪个提交。
   environment:
     name: $DEPLOY_ENVIRONMENT
-  # 同一环境的发布任务排队执行，避免同时同步造成文件不完整。
+
+  # 同一环境同一时间只允许一个前端发布任务运行。
+  # 如果连续推送两次，后一次会排队，避免两个 rsync 同时改同一目录。
   resource_group: frontend-$DEPLOY_ENVIRONMENT
 
-# 前端检查只在前端或共享包相关文件变更时运行。
+
+# -----------------------------------------------------------------------------
+# 前端代码检查
+# -----------------------------------------------------------------------------
+# 这一步不生成部署文件，只检查代码是否明显有问题。
 check-frontend:
   stage: check
+
   script:
+    # oxlint 做快速静态检查，找出可疑写法。
     - pnpm exec oxlint web admin packages/shared
+
+    # TypeScript 类型检查只检查类型，不会输出最终网站文件。
     - pnpm --filter @knowledge/web run typecheck
     - pnpm --filter @knowledge/admin run typecheck
+
   rules:
+    # YAML 的 &frontend_changes 表示“定义一个可复用片段”，
+    # 后面的 *frontend_changes 表示“使用前面定义的内容”。
+    #
+    # 这样同一份变化范围不用在四个 job 里反复抄写。
+    #
+    # changes 中任意一个文件发生变化，check-frontend 就会运行。
+    # .gitlab-ci.yml 和 ci/*.yml 也放进来了：
+    # 这样修改 CI 配置时，会自动验证相关检查仍然能正常运行。
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       changes: &frontend_changes
         - web/**
@@ -35,53 +122,110 @@ check-frontend:
         - ci/deploy.yml
         - ci/frontend.yml
         - docker/Caddyfile
+
+    # 普通分支推送也使用同一份前端变化范围。
     - if: '$CI_COMMIT_BRANCH'
       changes: *frontend_changes
 
-# 将两个 Vite 构建结果合并为一次静态发布产物。
+
+# -----------------------------------------------------------------------------
+# 构建两个前端应用
+# -----------------------------------------------------------------------------
+# 只有 check-frontend 成功后才会构建。
+# needs 可以明确表示“这个 job 依赖哪个 job”，
+# 比只依赖阶段顺序更直接，也方便 GitLab 安排有向无环图（DAG）。
 build-frontend:
   stage: build
   needs: [check-frontend]
+
   script:
+    # 分别生成 web 和 admin 的生产版本。
     - pnpm --filter @knowledge/web run build
     - pnpm --filter @knowledge/admin run build
+
+    # 准备一份要整体上传服务器的 public 目录。
+    # public/admin 先建好，保证管理后台会落在 /admin/ 路径下。
     - mkdir -p public/admin
+
+    # web/dist 的内容放到 public 根目录。
     - cp -a web/dist/. public/
+
+    # admin/dist 的内容放到 public/admin。
     - cp -a admin/dist/. public/admin/
+
   artifacts:
-    # 部署任务从构建产物取文件，不需要在部署阶段再次编译。
+    # artifacts 是正式产物，会交给后面的部署 job。
+    # 部署镜像里没有 Node，不需要重新构建，
+    # 直接下载这里的 public/ 就能上传服务器。
     paths:
       - public/
+
+    # 构建文件保留 1 天，方便查看或手工排查。
     expire_in: 1 day
+
   rules:
+    # 构建和检查必须使用完全相同的触发条件。
+    # 否则可能出现“检查没跑，但构建要求等待检查”的依赖问题。
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       changes: *frontend_changes
+
     - if: '$CI_COMMIT_BRANCH'
       changes: *frontend_changes
 
+
+# -----------------------------------------------------------------------------
+# 发布到三个环境
+# -----------------------------------------------------------------------------
+# 下面三个 job 都继承同一套部署模板，
+# 再由 DEPLOY_ENVIRONMENT 决定最后上传到哪个目录、记录到哪个 GitLab 环境。
+#
+# 这里的 rules 只允许对应分支运行：
+# - develop -> development
+# - staging -> staging
+# - main    -> production
+#
+# 合并请求流水线不会命中这些分支条件，因此 MR 只检查、不部署。
+
+
 deploy-frontend-development:
   extends: .frontend-deploy-template
+
   variables:
+    # 部署脚本会用这个值拼接远程目录和 GitLab 环境名。
     DEPLOY_ENVIRONMENT: development
+
+  # 必须先有构建产物，才可能发布。
   needs: [build-frontend]
+
   rules:
+    # 只有 develop 分支运行。
     - if: '$CI_COMMIT_BRANCH == "develop"'
       changes: *frontend_changes
 
+
 deploy-frontend-staging:
   extends: .frontend-deploy-template
+
   variables:
     DEPLOY_ENVIRONMENT: staging
+
   needs: [build-frontend]
+
   rules:
+    # 只有 staging 分支运行。
     - if: '$CI_COMMIT_BRANCH == "staging"'
       changes: *frontend_changes
 
+
 deploy-frontend-production:
   extends: .frontend-deploy-template
+
   variables:
     DEPLOY_ENVIRONMENT: production
+
   needs: [build-frontend]
+
   rules:
+    # 只有 main 分支运行。
     - if: '$CI_COMMIT_BRANCH == "main"'
       changes: *frontend_changes

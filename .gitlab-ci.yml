@@ -1,42 +1,152 @@
-# 流水线按“检查 → 构建 → 部署”顺序运行。
+# =============================================================================
+# GitLab CI 主入口
+# =============================================================================
+# GitLab 每次收到代码推送或合并请求时，都会先读取这个文件。
+# 这个文件负责三件事：
+#
+# 1. 定义流水线有哪些阶段，以及它们的先后顺序。
+# 2. 定义哪些提交需要创建流水线。
+# 3. 定义公共环境、公共缓存和公共安装步骤。
+#
+# 前端和后端的具体检查、构建、部署任务放在 ci/ 目录里，
+# 最后通过文件底部的 include 引入。这样主文件更短，也更容易维护。
+#
+# 分支与环境的对应关系：
+#
+# - develop 分支 -> development 环境
+# - staging 分支 -> staging 环境
+# - main 分支    -> production 环境
+# =============================================================================
+
+
+# stages 只负责规定“阶段”和“阶段顺序”，并不代表某个具体任务。
+# 同一阶段里的任务可以并行运行，不同阶段默认按下面列出的顺序执行。
+#
+# check：先做代码检查，尽早发现明显错误。
+# build：检查通过后，再生成前端静态文件。
+# deploy：最后把正确版本的网站和后端服务发布到服务器。
 stages:
   - check
   - build
   - deploy
 
-# 合并请求运行检查；有对应合并请求的分支不重复创建分支流水线。
+
+# workflow.rules 决定“整条流水线要不要创建”。
+# GitLab 会从上往下检查，命中第一条规则后就停止，不会再继续看后面的规则。
+#
+# 省略 when 时，GitLab 默认按 always 处理，也就是允许创建流水线。
+# when: never 表示匹配后直接不创建流水线。
+#
+# 本项目希望遵循下面的工作方式：
+#
+# 1. 功能分支平时可以直接提交，不需要每推一次都跑完整流水线。
+# 2. 功能分支创建或更新合并请求时，运行 MR 流水线做合并前检查。
+# 3. 合并进 develop、staging、main 后，再运行分支流水线完成检查和部署。
+#
+# 三条规则的顺序很重要。
 workflow:
   rules:
+    # 第一种情况：合并请求流水线。
+    # 功能分支创建或更新 MR 时，会走这一条。
+    # MR 流水线只做检查和构建，部署 job 的分支条件不会命中，
+    # 因此合并前不会发布到服务器。
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
-      when: never
-    - if: '$CI_COMMIT_BRANCH'
 
+    # 第二种情况：普通推送正好落在三个环境分支上。
+    #
+    # 环境分支不能直接提交，正常情况下只能通过合并 MR 更新。
+    # MR 合并后，GitLab 会在目标分支上再创建一条普通分支流水线，
+    # 这一条流水线才是真正用来部署 Development、Staging、Production 的。
+    #
+    # 这里故意不看 CI_OPEN_MERGE_REQUESTS：
+    # 例如 develop 正在作为 develop -> staging 的 MR 源分支时，
+    # 它仍然需要先完成 Development 部署，不能因为存在 MR 就被跳过。
+    - if: '$CI_COMMIT_BRANCH =~ /^(develop|staging|main)$/'
+
+    # 第三种情况：feature/xxx、test/xxx 等普通功能分支的直接推送。
+    #
+    # 这些分支的普通 push 不创建流水线，避免边写边推时反复运行 CI。
+    # 它们真正需要检查时，会先创建 MR，然后命中上面的第一条规则。
+    - if: '$CI_COMMIT_BRANCH'
+      when: never
+
+
+# variables 是整条流水线都能读取的变量。
+# 普通变量不是密钥，写进仓库没有问题；
+# API Key、SSH 私钥等真正的敏感信息不要写在这里。
 variables:
-  # 国内 Runner 使用 npm 镜像，加快 pnpm 依赖安装。
+  # 使用国内 npm 镜像下载依赖，通常比直接访问默认源更快。
   COREPACK_NPM_REGISTRY: "https://registry.npmmirror.com"
-  # SSH 端口和 pnpm 缓存目录。
+
+  # 部署时 SSH 默认使用 22 端口。
+  # 如果以后服务器改用其他端口，只需要修改这一处。
   DEPLOY_PORT: "22"
+
+  # pnpm 的下载缓存保存到这个目录。
+  # 后面的 cache 配置会把该目录交给 GitLab 缓存起来，供下一次 job 使用。
   PNPM_STORE_DIR: "$CI_PROJECT_DIR/.pnpm-store"
 
+
+# default 里的配置会自动成为普通 job 的默认值。
+# 如果某个 job 自己又写了同名配置，该 job 自己的写法会覆盖这里的默认值。
 default:
-  # 检查与构建任务共用 Node 环境和依赖缓存。
+  # 检查、类型检查和前端构建统一使用 Node 24。
+  # 使用固定版本可以避免 Runner 升级 Node 后突然出现不兼容。
   image: node:24-alpine
+
+  # cache 用来保存依赖下载产生的缓存。
+  # 它和 artifacts 不一样：
+  #
+  # - cache 主要为了加速下一次安装依赖，不保证一定存在。
+  # - artifacts 是当前流水线要交给后续 job 的正式产物，例如前端构建结果。
   cache:
+    # 缓存 key 根据 pnpm-lock.yaml 生成。
+    # 锁文件没变，通常可以继续使用旧缓存；
+    # 锁文件一变，key 也会变化，GitLab 会重新建立对应缓存。
     key:
       files:
         - pnpm-lock.yaml
+
+    # 缓存 pnpm 的全局下载目录，而不是整个 node_modules。
+    # 这样通常更小，也更不容易混入不同平台生成的二进制文件。
     paths:
       - .pnpm-store/
+
+    # pull-push 表示每个 job 开始时先尝试下载缓存，
+    # job 结束后再把更新后的缓存上传。
     policy: pull-push
+
+  # before_script 会在普通 job 的 script 前面执行。
+  # 这里的重点是让所有检查和构建 job 都使用同一套依赖环境。
+  #
+  # 注意：
+  # ci/deploy.yml 里的部署模板会定义自己的 before_script，
+  # 因此部署 job 会使用部署模板里的准备步骤，不会重复执行下面这些安装命令。
   before_script:
-    # 固定 pnpm 版本，确保 CI 和本地使用同一套锁文件规则。
+    # Corepack 是 Node 自带的包管理工具管理器。
     - corepack enable
+
+    # 固定 pnpm 版本，避免每台机器使用不同版本后锁文件行为不一致。
     - corepack prepare pnpm@12.15.0 --activate
+
+    # 告诉 pnpm 把下载缓存放到前面的 PNPM_STORE_DIR。
     - pnpm config set store-dir "$PNPM_STORE_DIR"
+
+    # 严格按照 pnpm-lock.yaml 安装依赖。
+    # --frozen-lockfile 会阻止 CI 自动改锁文件，
+    # 所以本地忘记提交锁文件时，CI 会明确报错。
     - pnpm install --frozen-lockfile --registry="$COREPACK_NPM_REGISTRY"
 
-# 前后端流水线分开维护，改动各自目录时只触发对应任务。
+
+# include 把另外几个 YAML 文件拼进当前配置。
+# 这里的 ci/*.yml 只是配置文件，不会单独成为一条流水线；
+# 被引入后，它们里面的 job 会和本文件里的配置一起使用。
+#
+# 拆分后的职责：
+#
+# - ci/deploy.yml   存放前后端部署共用的 SSH 和 Secure Files 准备逻辑。
+# - ci/frontend.yml 存放前端检查、构建和三个环境的发布 job。
+# - ci/backend.yml  存放后端检查以及三个环境的发布 job。
 include:
   - local: ci/deploy.yml
   - local: ci/frontend.yml
