@@ -10,6 +10,7 @@
 #
 # 这样就不必在前端、后端、三个环境共六个部署 job 里
 # 一遍又一遍地重复安装 SSH 工具和下载密钥。
+# 为什么需要SSH 工具和下载密钥： 因为需要将gitlab的dist传到服务器。
 # =============================================================================
 
 
@@ -90,10 +91,12 @@
     #
     # YAML 中的 >- 表示把后面缩进的多行文字折叠成一行。
     # 这里只是为了排版时一行不要过长，实际仍是一条命令。
+    # gitlab ->设置 -> CI/CD -> 安全文件
     - >-
       SECURE_FILES="$(curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$GITLAB_API_URL/projects/$CI_PROJECT_ID/secure_files")"
 
-    # jq 从接口返回的 JSON 数组中找出指定名称的文件，并取出它的 id。
+    # jq 从接口返回的 JSON 数组中找出指定名称的文件，并取出它的 id。 从接口找到返回name=zhushou-gitlab-ci-key的id
+    # 去$GITLAB_API_URL/projects/$CI_PROJECT_ID/secure_files这里面找的
     # head -n 1 只保留第一个结果，避免同名文件导致变量里出现多行内容。
     - SSH_KEY_ID="$(printf '%s' "$SECURE_FILES" | jq -r '.[] | select(.name == "zhushou-gitlab-ci-key") | .id' | head -n 1)"
     - SSH_HOSTS_ID="$(printf '%s' "$SECURE_FILES" | jq -r '.[] | select(.name == "zhushou-known-hosts") | .id' | head -n 1)"
@@ -106,8 +109,8 @@
     # -------------------------------------------------------------------------
     # 6. 下载 SSH 私钥和服务器公钥指纹
     # -------------------------------------------------------------------------
-    # known_hosts 保存的是一组预先确认过的服务器公钥。
-    # 以后 SSH 连接时会拿服务器现场提供的公钥与它比较，
+    # known_hosts 保存的是一组预先确认过的服务器公钥。  公钥放在服务器
+    # 以后 SSH 连接时会拿服务器现场提供的公钥与它比较，  私钥放在安全文件里面了，和公钥匹配
     # 如果服务器身份对不上，就拒绝连接，防止连到冒充的服务器。
     #
     # 两份文件都只下载到当前临时 job 容器里，job 结束后容器销毁。

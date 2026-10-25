@@ -31,18 +31,18 @@
 # - production  -> /frontend/production
 .frontend-deploy-template:
   # 继承 ci/deploy.yml 里的公共部署准备步骤：
-  # 安装 SSH/rsync、检查变量、下载私钥和 known_hosts。
-  extends: .deploy-base
+  # 安装 SSH/rsync、检查变量、下载私钥和 known_hosts。   rsync：啊 - 辛克
+  extends: .deploy-base  
 
   script:
-    # 拼出当前环境专用的远程静态文件目录。
+    # 拼出当前环境专用的远程静态文件目录。 即将文件放在服务器地方 声明目录
     #
     # ${DEPLOY_ROOT%/} 的意思是：
     # 如果 DEPLOY_ROOT 末尾有 /，先去掉它，
     # 避免最后拼出 //frontend/staging 这样的双斜杠。
     - REMOTE_DIR="${DEPLOY_ROOT%/}/frontend/${DEPLOY_ENVIRONMENT}"
 
-    # 先登录服务器，创建当前环境的静态文件目录。
+    # 先登录服务器，创建当前环境的静态文件目录。  在服务器上创建目录
     #
     # SSH 参数解释：
     # -p "$DEPLOY_PORT"：使用配置的 SSH 端口。
@@ -51,7 +51,7 @@
     # UserKnownHostsFile=...：明确指定本项目的 known_hosts 文件。
     - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$REMOTE_DIR'"
 
-    # 把当前流水线构建出的 public/ 同步到服务器。
+    # 把当前流水线构建出的 public/（dist） 同步到服务器。
     #
     # rsync 参数解释：
     # -a：保留文件属性并递归复制。
@@ -62,14 +62,14 @@
     # 所以 --delete 不会误删其他环境的网站。
     - rsync -az --delete -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" "$CI_PROJECT_DIR/public/" "$DEPLOY_USER@$DEPLOY_HOST:$REMOTE_DIR/"
 
-    # Caddy 的一份配置文件同时包含开发、预发和生产三个域名。
+    # Caddy 的一份配置文件同时包含开发、预发和生产三个域名。 将caddy(nginx)的配置文件发给服务器
     # 因此任一环境发布时，都把仓库里的最新 Caddyfile 同步到服务器统一位置。
     #
     # 后面 Caddy 热加载后会再次读取这个文件，
     # 所以三个环境的路由规则始终来自同一份配置。
     - rsync -az -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" "$CI_PROJECT_DIR/docker/Caddyfile" "$DEPLOY_USER@$DEPLOY_HOST:/opt/deploy/caddy/Caddyfile"
 
-    # 让正在运行的 Caddy 重新读取配置。
+    # 让正在运行的 Caddy 重新读取配置。 重载caddy   让caddy reolad
     #
     # exec -T 表示在 Docker 容器里执行命令，并且不分配交互终端。
     # caddy reload 是热加载：配置正确时平滑切换，通常不需要停机。
@@ -97,11 +97,12 @@ check-frontend:
     # oxlint 做快速静态检查，找出可疑写法。
     - pnpm exec oxlint web admin packages/shared
 
-    # TypeScript 类型检查只检查类型，不会输出最终网站文件。
+    # TypeScript 类型检查只检查类型，不会输出最终网站文件。 @knowledge/web是子应用package.json里面的name
     - pnpm --filter @knowledge/web run typecheck
     - pnpm --filter @knowledge/admin run typecheck
 
   rules:
+    # 什么条件下触发
     # YAML 的 &frontend_changes 表示“定义一个可复用片段”，
     # 后面的 *frontend_changes 表示“使用前面定义的内容”。
     #
@@ -123,7 +124,7 @@ check-frontend:
         - ci/frontend.yml
         - docker/Caddyfile
 
-    # 普通分支推送也使用同一份前端变化范围。
+    # 普通分支推送也使用同一份前端变化范围 也会触发check。
     - if: '$CI_COMMIT_BRANCH'
       changes: *frontend_changes
 
@@ -132,7 +133,7 @@ check-frontend:
 # 构建两个前端应用
 # -----------------------------------------------------------------------------
 # 只有 check-frontend 成功后才会构建。
-# needs 可以明确表示“这个 job 依赖哪个 job”，
+# needs 可以明确表示“这个 job 依赖哪个 job”，build-frontend依赖check-frontend才能运行
 # 比只依赖阶段顺序更直接，也方便 GitLab 安排有向无环图（DAG）。
 build-frontend:
   stage: build
@@ -144,10 +145,11 @@ build-frontend:
     - pnpm --filter @knowledge/admin run build
 
     # 准备一份要整体上传服务器的 public 目录。
-    # public/admin 先建好，保证管理后台会落在 /admin/ 路径下。
+    # public/admin 先建好，保证管理后台会落在runner里面的 /admin/ 路径下。
     - mkdir -p public/admin
 
     # web/dist 的内容放到 public 根目录。
+    # 这里解释一下，因为web是用根访问的，所以不用单独目录.将web/dist/ 复制到public/
     - cp -a web/dist/. public/
 
     # admin/dist 的内容放到 public/admin。
@@ -157,6 +159,7 @@ build-frontend:
     # artifacts 是正式产物，会交给后面的部署 job。
     # 部署镜像里没有 Node，不需要重新构建，
     # 直接下载这里的 public/ 就能上传服务器。
+    # deploy 直接下载public文件，告诉runner位置
     paths:
       - public/
 

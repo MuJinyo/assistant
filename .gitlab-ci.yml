@@ -50,7 +50,7 @@ workflow:
     # 功能分支创建或更新 MR 时，会走这一条。
     # MR 流水线只做检查和构建，部署 job 的分支条件不会命中，
     # 因此合并前不会发布到服务器。
-    #普通分支push不会触发流水线
+
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
 
     # 第二种情况：普通推送正好落在三个环境分支上。
@@ -72,7 +72,7 @@ workflow:
       when: never
 
 
-# variables 是整条流水线都能读取的变量。
+# variables 是整条流水线都能读取的变量。给整条流水线的声明变量，
 # 普通变量不是密钥，写进仓库没有问题；
 # API Key、SSH 私钥等真正的敏感信息不要写在这里。
 variables:
@@ -83,7 +83,7 @@ variables:
   # 如果以后服务器改用其他端口，只需要修改这一处。
   DEPLOY_PORT: "22"
 
-  # pnpm 的下载缓存保存到这个目录。
+  # pnpm 的下载缓存保存到这个目录。PNPM_STORE_DIR这个名字可以随便定义，后面使用你 
   # 后面的 cache 配置会把该目录交给 GitLab 缓存起来，供下一次 job 使用。
   PNPM_STORE_DIR: "$CI_PROJECT_DIR/.pnpm-store"
 
@@ -108,7 +108,7 @@ default:
       files:
         - pnpm-lock.yaml
 
-    # 缓存 pnpm 的全局下载目录，而不是整个 node_modules。
+    # 缓存 pnpm 的全局下载目录，而不是整个 node_modules。  pnpm会自动生成pnpm-store，在用户目录下，公共的. 
     # 这样通常更小，也更不容易混入不同平台生成的二进制文件。
     paths:
       - .pnpm-store/
@@ -127,14 +127,14 @@ default:
     # Corepack 是 Node 自带的包管理工具管理器。
     - corepack enable
 
-    # 固定 pnpm 版本，避免每台机器使用不同版本后锁文件行为不一致。
+    # 固定 pnpm 版本，避免每台机器使用不同版本后锁文件行为不一致。 和上面一句话的意思都是为了是用pnpm才创建，不使用pnpm的话，就不要这两行对吧？
     - corepack prepare pnpm@12.15.0 --activate
 
-    # 告诉 pnpm 把下载缓存放到前面的 PNPM_STORE_DIR。
+    # 告诉 pnpm 把下载缓存放到前面的 PNPM_STORE_DIR。 把全局目录的缓存指向PNPM_STORE_DIR
     - pnpm config set store-dir "$PNPM_STORE_DIR"
 
     # 严格按照 pnpm-lock.yaml 安装依赖。
-    # --frozen-lockfile 会阻止 CI 自动改锁文件，
+    # --frozen-lockfile 会阻止 CI 自动改锁文件，只能用lock文件，不能改
     # 所以本地忘记提交锁文件时，CI 会明确报错。
     - pnpm install --frozen-lockfile --registry="$COREPACK_NPM_REGISTRY"
 
