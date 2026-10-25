@@ -1,0 +1,23 @@
+# 生产站点由已部署的 Caddy 容器提供 HTTPS 和静态文件服务。
+app.mj.ihoey.com {
+	# API 请求转发给生产 Node 容器；前后端同源，无需额外配置 CORS。
+	@api path /api /api/*
+	handle @api {
+		reverse_proxy zhushou-backend-production:3000
+	}
+
+	# 管理后台静态文件位于 /admin，未命中具体文件时回退到其单页入口。
+	@admin path /admin /admin/*
+	handle @admin {
+		root * /srv
+		try_files {path} {path}/ /admin/index.html
+		file_server
+	}
+
+	# 其他路径属于用户前端，支持 Vite 单页应用的路由回退。
+	handle {
+		root * /srv
+		try_files {path} {path}/ /index.html
+		file_server
+	}
+}

@@ -1,0 +1,83 @@
+# 后端部署模板：通过 SSH 同步代码，在服务器上用 Compose 构建并更新 Node 服务。
+.backend-deploy-template:
+  stage: deploy
+  image: alpine:3.21
+  before_script:
+    # 安装 SSH/同步工具，并检查 GitLab 项目部署变量。
+    - apk add --no-cache openssh-client rsync curl jq
+    - ': "${DEPLOY_HOST:?Set the GitLab CI/CD variable DEPLOY_HOST}"'
+    - ': "${DEPLOY_USER:?Set the GitLab CI/CD variable DEPLOY_USER}"'
+    - ': "${DEPLOY_ROOT:?Set the GitLab CI/CD variable DEPLOY_ROOT}"'
+    - ': "${DEPLOY_ENV_ROOT:?Set the GitLab CI/CD variable DEPLOY_ENV_ROOT}"'
+    - mkdir -p "$HOME/.ssh"
+    # 部署密钥与服务器 host key 存在 GitLab Secure Files，不进入仓库。
+    - SECURE_FILES="$(curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/secure_files")"
+    - SSH_KEY_ID="$(printf '%s' "$SECURE_FILES" | jq -r '.[] | select(.name == "zhushou-gitlab-ci-key") | .id' | head -n 1)"
+    - SSH_HOSTS_ID="$(printf '%s' "$SECURE_FILES" | jq -r '.[] | select(.name == "zhushou-known-hosts") | .id' | head -n 1)"
+    - ': "${SSH_KEY_ID:?Upload zhushou-gitlab-ci-key to GitLab Secure Files}"'
+    - ': "${SSH_HOSTS_ID:?Upload zhushou-known-hosts to GitLab Secure Files}"'
+    # SSH 连接只接受 Secure Files 中保存的服务器公钥。
+    - curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/secure_files/$SSH_KEY_ID/download" --output "$HOME/.ssh/id_ed25519"
+    - curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/secure_files/$SSH_HOSTS_ID/download" --output "$HOME/.ssh/known_hosts"
+    - chmod 600 "$HOME/.ssh/id_ed25519" "$HOME/.ssh/known_hosts"
+  script:
+    # 每个环境拥有独立的代码目录、Compose 项目名和服务器环境变量文件。
+    - REMOTE_DIR="${DEPLOY_ROOT%/}/backend/${DEPLOY_ENVIRONMENT}"
+    - REMOTE_ENV_FILE="${DEPLOY_ENV_ROOT%/}/${DEPLOY_ENVIRONMENT}.env"
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$REMOTE_DIR'"
+    # 排除本地数据、依赖、构建产物及密钥文件，不覆盖服务器环境配置。
+    - rsync -az --delete --exclude=.git/ --exclude=node_modules/ --exclude=data/ --exclude=dist/ --exclude=.env --exclude='.env.*' --exclude='.gitlab-ci copy.yml' -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" "$CI_PROJECT_DIR/" "$DEPLOY_USER@$DEPLOY_HOST:$REMOTE_DIR/"
+    # 用对应环境的 .env 构建并启动服务；环境文件需预先放在服务器 secrets 目录。
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "cd '$REMOTE_DIR' && test -f '$REMOTE_ENV_FILE' && DEPLOY_ENVIRONMENT='$DEPLOY_ENVIRONMENT' docker compose --project-name 'zhushou-backend-${DEPLOY_ENVIRONMENT}' --env-file '$REMOTE_ENV_FILE' -f docker/backend.compose.yml up -d --build --remove-orphans"
+  environment:
+    name: $DEPLOY_ENVIRONMENT
+  resource_group: backend-$DEPLOY_ENVIRONMENT
+
+# 后端检查只在服务端、共享代码或容器定义发生变化时运行。
+check-backend:
+  stage: check
+  script:
+    - pnpm exec oxlint server packages/shared
+    - pnpm --filter @knowledge/server run typecheck
+    - pnpm test
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: &backend_changes
+        - server/**
+        - packages/shared/**
+        - docker/Dockerfile.backend
+        - docker/backend.compose.yml
+        - pnpm-lock.yaml
+        - pnpm-workspace.yaml
+        - package.json
+        - .gitlab-ci.yml
+        - ci/backend.yml
+    - if: '$CI_COMMIT_BRANCH'
+      changes: *backend_changes
+
+deploy-backend-development:
+  extends: .backend-deploy-template
+  variables:
+    DEPLOY_ENVIRONMENT: development
+  needs: [check-backend]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+      changes: *backend_changes
+
+deploy-backend-staging:
+  extends: .backend-deploy-template
+  variables:
+    DEPLOY_ENVIRONMENT: staging
+  needs: [check-backend]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "staging"'
+      changes: *backend_changes
+
+deploy-backend-production:
+  extends: .backend-deploy-template
+  variables:
+    DEPLOY_ENVIRONMENT: production
+  needs: [check-backend]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      changes: *backend_changes

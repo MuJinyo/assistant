@@ -1,0 +1,107 @@
+# 前端部署模板：web 与 admin 一起构建，但分别落到网站根目录和 /admin。
+.frontend-deploy-template:
+  stage: deploy
+  image: alpine:3.21
+  before_script:
+    # 安装 SSH/同步工具，并检查必需的 GitLab 部署变量。
+    - apk add --no-cache openssh-client rsync curl jq
+    - ': "${DEPLOY_HOST:?Set the GitLab CI/CD variable DEPLOY_HOST}"'
+    - ': "${DEPLOY_USER:?Set the GitLab CI/CD variable DEPLOY_USER}"'
+    - ': "${DEPLOY_ROOT:?Set the GitLab CI/CD variable DEPLOY_ROOT}"'
+    - mkdir -p "$HOME/.ssh"
+    # 从 GitLab Secure Files 取出部署私钥和已核验的服务器 host key。
+    - SECURE_FILES="$(curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/secure_files")"
+    - SSH_KEY_ID="$(printf '%s' "$SECURE_FILES" | jq -r '.[] | select(.name == "zhushou-gitlab-ci-key") | .id' | head -n 1)"
+    - SSH_HOSTS_ID="$(printf '%s' "$SECURE_FILES" | jq -r '.[] | select(.name == "zhushou-known-hosts") | .id' | head -n 1)"
+    - ': "${SSH_KEY_ID:?Upload zhushou-gitlab-ci-key to GitLab Secure Files}"'
+    - ': "${SSH_HOSTS_ID:?Upload zhushou-known-hosts to GitLab Secure Files}"'
+    # 严格校验服务器身份；避免 CI 首次连接时接受未知主机。
+    - curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/secure_files/$SSH_KEY_ID/download" --output "$HOME/.ssh/id_ed25519"
+    - curl --fail --silent --show-error --header "JOB-TOKEN: $CI_JOB_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/secure_files/$SSH_HOSTS_ID/download" --output "$HOME/.ssh/known_hosts"
+    - chmod 600 "$HOME/.ssh/id_ed25519" "$HOME/.ssh/known_hosts"
+  script:
+    # 每个 Git 分支同步到自己的静态文件目录。
+    - REMOTE_DIR="${DEPLOY_ROOT%/}/frontend/${DEPLOY_ENVIRONMENT}"
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$REMOTE_DIR'"
+    # --delete 只清理当前环境的静态目录，避免遗留旧版文件。
+    - rsync -az --delete -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" "$CI_PROJECT_DIR/public/" "$DEPLOY_USER@$DEPLOY_HOST:$REMOTE_DIR/"
+    - |
+      # 生产域名由已有 Caddy 提供；发布生产前端后更新 Caddy 配置并热加载。
+      if [ "$DEPLOY_ENVIRONMENT" = production ]; then
+        rsync -az -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" "$CI_PROJECT_DIR/docker/Caddyfile" "$DEPLOY_USER@$DEPLOY_HOST:/opt/deploy/caddy/Caddyfile"
+        ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "docker compose -f /opt/deploy/caddy/compose.yaml exec -T caddy caddy reload --config /etc/caddy/Caddyfile"
+      fi
+  environment:
+    name: $DEPLOY_ENVIRONMENT
+  # 同一环境的发布任务排队执行，避免同时同步造成文件不完整。
+  resource_group: frontend-$DEPLOY_ENVIRONMENT
+
+# 前端检查只在前端或共享包相关文件变更时运行。
+check-frontend:
+  stage: check
+  script:
+    - pnpm exec oxlint web admin packages/shared
+    - pnpm --filter @knowledge/web run typecheck
+    - pnpm --filter @knowledge/admin run typecheck
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: &frontend_changes
+        - web/**
+        - admin/**
+        - packages/shared/**
+        - pnpm-lock.yaml
+        - pnpm-workspace.yaml
+        - package.json
+        - .gitlab-ci.yml
+        - ci/frontend.yml
+        - docker/Caddyfile
+    - if: '$CI_COMMIT_BRANCH'
+      changes: *frontend_changes
+
+# 将两个 Vite 构建结果合并为一次静态发布产物。
+build-frontend:
+  stage: build
+  needs: [check-frontend]
+  script:
+    - pnpm --filter @knowledge/web run build
+    - pnpm --filter @knowledge/admin run build
+    - mkdir -p public/admin
+    - cp -a web/dist/. public/
+    - cp -a admin/dist/. public/admin/
+  artifacts:
+    # 部署任务从构建产物取文件，不需要在部署阶段再次编译。
+    paths:
+      - public/
+    expire_in: 1 day
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: *frontend_changes
+    - if: '$CI_COMMIT_BRANCH'
+      changes: *frontend_changes
+
+deploy-frontend-development:
+  extends: .frontend-deploy-template
+  variables:
+    DEPLOY_ENVIRONMENT: development
+  needs: [build-frontend]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+      changes: *frontend_changes
+
+deploy-frontend-staging:
+  extends: .frontend-deploy-template
+  variables:
+    DEPLOY_ENVIRONMENT: staging
+  needs: [build-frontend]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "staging"'
+      changes: *frontend_changes
+
+deploy-frontend-production:
+  extends: .frontend-deploy-template
+  variables:
+    DEPLOY_ENVIRONMENT: production
+  needs: [build-frontend]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      changes: *frontend_changes

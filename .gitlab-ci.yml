@@ -1,26 +1,42 @@
+# 流水线按“检查 → 构建 → 部署”顺序运行。
 stages:
   - check
   - build
+  - deploy
+
+# 合并请求运行检查；有对应合并请求的分支不重复创建分支流水线。
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
 
 variables:
+  # 国内 Runner 使用 npm 镜像，加快 pnpm 依赖安装。
   COREPACK_NPM_REGISTRY: "https://registry.npmmirror.com"
+  # SSH 端口和 pnpm 缓存目录。
+  DEPLOY_PORT: "22"
+  PNPM_STORE_DIR: "$CI_PROJECT_DIR/.pnpm-store"
 
 default:
+  # 检查与构建任务共用 Node 环境和依赖缓存。
+  image: node:24-alpine
+  cache:
+    key:
+      files:
+        - pnpm-lock.yaml
+    paths:
+      - .pnpm-store/
+    policy: pull-push
   before_script:
+    # 固定 pnpm 版本，确保 CI 和本地使用同一套锁文件规则。
     - corepack enable
     - corepack prepare pnpm@12.15.0 --activate
-    - pnpm install --frozen-lockfile
+    - pnpm config set store-dir "$PNPM_STORE_DIR"
+    - pnpm install --frozen-lockfile --registry="$COREPACK_NPM_REGISTRY"
 
-quality:
-  stage: check
-  rules:  
-    # - if: '$CI_PIPELINE_SOURCE =="merge_request_event"'
-    - if: "$CI_COMMIT_BRANCH"
-  script:
-    - echo "$CI_PIPELINE_SOURCE"
-    - node -v
-
-build-develop:
-  stage: build
-  script:
-    - pnpm run build:web
+# 前后端流水线分开维护，改动各自目录时只触发对应任务。
+include:
+  - local: ci/frontend.yml
+  - local: ci/backend.yml

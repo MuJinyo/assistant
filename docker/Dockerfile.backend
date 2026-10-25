@@ -1,0 +1,32 @@
+# 构建阶段：安装 monorepo 依赖，运行时阶段不带构建工具。
+FROM node:24-bookworm-slim AS build
+
+WORKDIR /app
+
+# 依赖下载使用可配置的 npm 镜像，国内服务器可直接访问。
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+ENV COREPACK_NPM_REGISTRY=${NPM_REGISTRY}
+
+RUN corepack enable && corepack prepare pnpm@12.15.0 --activate
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY web/package.json web/package.json
+COPY admin/package.json admin/package.json
+COPY server/package.json server/package.json
+COPY packages/shared/package.json packages/shared/package.json
+RUN pnpm install --frozen-lockfile --registry=${NPM_REGISTRY}
+
+COPY . .
+
+# 运行阶段只复制项目文件并启动 Node API。
+FROM node:24-bookworm-slim AS runtime
+
+WORKDIR /app/server
+COPY --from=build /app /app
+
+ENV HOST=0.0.0.0
+ENV PORT=3000
+
+EXPOSE 3000
+
+CMD ["node", "--import", "tsx", "src/index.ts"]

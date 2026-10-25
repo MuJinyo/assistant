@@ -1,0 +1,54 @@
+# 后端由 GitLab 在服务器上构建；Caddy 与 API 容器通过 Docker 网络通信。
+services:
+  backend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.backend
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmmirror.com}
+    init: true
+    restart: unless-stopped
+    # 只暴露给 Docker 网络，不映射到公网端口；外部请求统一经过 Caddy。
+    expose:
+      - "3000"
+    # Compose 从服务器上的环境文件读取密钥和可选模型配置。
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "3000"
+      DATABASE_PATH: /app/data/knowledge.db
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      DASHSCOPE_BASE_URL: ${DASHSCOPE_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      QWEN_MODEL: ${QWEN_MODEL:-qwen-plus}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      TENCENT_ASR_APP_ID: ${TENCENT_ASR_APP_ID:-}
+      TENCENT_ASR_SECRET_ID: ${TENCENT_ASR_SECRET_ID:-}
+      TENCENT_ASR_SECRET_KEY: ${TENCENT_ASR_SECRET_KEY:-}
+      VOLCENGINE_TTS_APP_ID: ${VOLCENGINE_TTS_APP_ID:-}
+      VOLCENGINE_TTS_ACCESS_TOKEN: ${VOLCENGINE_TTS_ACCESS_TOKEN:-}
+      VOLCENGINE_TTS_RESOURCE_ID: ${VOLCENGINE_TTS_RESOURCE_ID:-seed-tts-1.0}
+      VOLCENGINE_TTS_VOICE_TYPE: ${VOLCENGINE_TTS_VOICE_TYPE:-}
+      VOLCENGINE_TTS_ENCODING: ${VOLCENGINE_TTS_ENCODING:-mp3}
+    # SQLite 数据独立持久化，容器重建时不会丢失。
+    volumes:
+      - ../data:/app/data
+    # Compose 启动后等待健康检查通过；便于检查服务是否正常响应。
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/api/health').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    # 加入 Caddy 已创建的共享网络，并提供稳定的生产后端别名。
+    networks:
+      app-edge:
+        aliases:
+          - zhushou-backend-${DEPLOY_ENVIRONMENT:-production}
+
+# 该网络由 Caddy 的 Compose 项目创建，因此这里声明为 external。
+networks:
+  app-edge:
+    external: true
