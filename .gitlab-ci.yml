@@ -19,4 +19,4 @@ quality:
 build-develop:
  stage: build
  script:
-  pnpm: build:web
+  - pnpm run build:web
