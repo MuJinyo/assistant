@@ -8,7 +8,7 @@
 # 2. 定义哪些提交需要创建流水线。
 # 3. 定义公共环境、公共缓存和公共安装步骤。
 #
-# 前端和后端的具体检查、构建、部署任务放在 ci/ 目录里，
+# 前端、后端和 Caddy 路由的具体检查、构建、部署任务放在 ci/ 目录里，
 # 最后通过文件底部的 include 引入。这样主文件更短，也更容易维护。
 #
 # 分支与环境的对应关系：
@@ -145,10 +145,16 @@ default:
 #
 # 拆分后的职责：
 #
-# - ci/deploy.yml   存放前后端部署共用的 SSH 和 Secure Files 准备逻辑。
-# - ci/frontend.yml 存放前端检查、构建和三个环境的发布 job。
-# - ci/backend.yml  存放后端检查以及三个环境的发布 job。
+# - ci/deploy.yml        存放所有远程部署共用的 SSH 和 Secure Files 准备逻辑。
+# - ci/frontend-base.yml 存放 web/admin 共用的静态文件发布模板。
+# - ci/web.yml           存放普通用户网站的检查、构建和部署 job。
+# - ci/admin.yml         存放管理后台的检查、构建和部署 job。
+# - ci/routing.yml       在 Caddyfile 变化时更新线上路由配置。
+# - ci/backend.yml       存放后端检查以及三个环境的发布 job。
 include:
   - local: ci/deploy.yml
-  - local: ci/frontend.yml
+  - local: ci/frontend-base.yml
+  - local: ci/web.yml
+  - local: ci/admin.yml
+  - local: ci/routing.yml
   - local: ci/backend.yml
