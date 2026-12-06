@@ -57,9 +57,6 @@ svg {
   --dock-bottom: max(16px, env(safe-area-inset-bottom));
   --launcher-width: 112px;
   --launcher-height: 116px;
-  --dock-gap: 13px;
-  --dialog-left: calc(var(--dock-left) + var(--launcher-width) + var(--dock-gap));
-  --dialog-bottom: var(--dock-bottom);
 
   position: relative;
   isolation: isolate;
@@ -100,6 +97,10 @@ svg {
   border-radius: 16px;
   background: transparent;
   -webkit-tap-highlight-color: transparent;
+}
+
+.assistant-launcher:has(+ .assistant-dialog[open]) {
+  display: none;
 }
 
 .launcher-portrait {
@@ -195,20 +196,20 @@ svg {
   width: 13px;
   height: 13px;
   color: var(--accent);
+  transform: rotate(-90deg);
 }
 
 .assistant-dialog {
-  --reveal-x: -13px;
   --reveal-y: 7px;
-  --available-height: calc(100dvh - var(--dialog-bottom) - max(12px, env(safe-area-inset-top)));
+  --available-height: calc(100dvh - var(--dock-bottom) - max(12px, env(safe-area-inset-top)));
   --dialog-width: min(
     26rem,
-    calc(100vw - var(--dialog-left) - max(12px, env(safe-area-inset-right))),
+    calc(100vw - var(--dock-left) - max(12px, env(safe-area-inset-right))),
     max(15rem, calc(var(--available-height) * 9 / 16))
   );
 
   position: fixed;
-  inset: auto auto var(--dialog-bottom) var(--dialog-left);
+  inset: auto auto var(--dock-bottom) var(--dock-left);
   width: var(--dialog-width);
   max-width: none;
   height: min(calc(var(--dialog-width) * 16 / 9), var(--available-height));
@@ -232,19 +233,41 @@ svg {
   animation: dialog-in 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+.assistant-dialog[data-closing] {
+  animation: dialog-out 180ms cubic-bezier(0.4, 0, 1, 1) both;
+  pointer-events: none;
+}
+
 .assistant-dialog::backdrop {
   background: rgb(49 39 87 / 3%);
+  transition: opacity 180ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+.assistant-dialog[data-closing]::backdrop {
+  opacity: 0;
 }
 
 @keyframes dialog-in {
   from {
-    transform: translate(var(--reveal-x), var(--reveal-y)) scale(0.96);
+    transform: translateY(var(--reveal-y)) scale(0.96);
     opacity: 0;
   }
 
   to {
     transform: none;
     opacity: 1;
+  }
+}
+
+@keyframes dialog-out {
+  from {
+    transform: var(--exit-transform);
+    opacity: var(--exit-opacity);
+  }
+
+  to {
+    transform: translateY(var(--reveal-y)) scale(0.96);
+    opacity: 0;
   }
 }
 
@@ -477,6 +500,7 @@ svg {
 }
 
 .assistant-card {
+  min-width: 0;
   max-width: 100%;
   padding: 13px 15px;
   border: 1px solid rgb(255 255 255 / 90%);
@@ -488,9 +512,80 @@ svg {
   line-height: 1.75;
 }
 
-.assistant-card p {
+.assistant-card > p {
   margin: 0;
   white-space: pre-wrap;
+}
+
+.reply-markdown :where(p, ul, ol, blockquote, pre, hr, h1, h2, h3, h4, h5, h6) {
+  margin: 0;
+}
+
+.reply-markdown > * + * {
+  margin-block-start: 0.7em;
+}
+
+.reply-markdown :where(h1, h2, h3, h4, h5, h6) {
+  font-size: 1.05em;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.reply-markdown :where(h1, h2) {
+  font-size: 1.16em;
+}
+
+.reply-markdown :where(ul, ol) {
+  padding-inline-start: 1.45em;
+}
+
+.reply-markdown li + li,
+.reply-markdown li > * + * {
+  margin-block-start: 0.25em;
+}
+
+.reply-markdown a {
+  color: var(--accent-hover);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+.reply-markdown blockquote {
+  padding-inline-start: 0.8em;
+  border-inline-start: 1px solid #b5a5dc;
+  color: var(--muted);
+}
+
+.reply-markdown code,
+.reply-markdown pre {
+  border-radius: 5px;
+  background: rgb(112 87 177 / 10%);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.94em;
+}
+
+.reply-markdown code {
+  padding: 0.12em 0.32em;
+}
+
+.reply-markdown pre {
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 9px 11px;
+  border-radius: 10px;
+  line-height: 1.55;
+  overflow-wrap: normal;
+}
+
+.reply-markdown pre code {
+  padding: 0;
+  background: transparent;
+  font-size: inherit;
+}
+
+.reply-markdown hr {
+  border: 0;
+  border-top: 1px solid rgb(112 87 177 / 20%);
 }
 
 .thinking {
@@ -803,13 +898,9 @@ svg {
   .assistant-stage {
     --launcher-width: 96px;
     --launcher-height: 94px;
-    --dock-gap: 9px;
-    --dialog-left: var(--dock-left);
-    --dialog-bottom: calc(var(--dock-bottom) + var(--launcher-height) + var(--dock-gap));
   }
 
   .assistant-dialog {
-    --reveal-x: 0px;
     --reveal-y: 12px;
   }
 
@@ -819,10 +910,6 @@ svg {
     padding: 0 6px;
     font-size: 11px;
   }
-
-  .launcher-label svg {
-    transform: rotate(-90deg);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -830,5 +917,9 @@ svg {
   .launcher-mascot .mascot-image[data-action="walk"],
   .voice-button.is-holding .voice-waveform i {
     animation: none;
+  }
+
+  .assistant-dialog::backdrop {
+    transition: none;
   }
 }

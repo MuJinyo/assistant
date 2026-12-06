@@ -1,13 +1,17 @@
+import type { FeedbackValue } from "@knowledge/shared";
 import { useState } from "react";
 import { removeFeedback, saveFeedback } from "../api";
 import { useAssistantSpeech } from "../speech/useAssistantSpeech";
 import { Icon } from "./Icon";
+import { ReplyMarkdown } from "./ReplyMarkdown";
 
 interface AssistantMessageProps {
   messageId: string;
   reply: string;
   canPlay: boolean;
   isStreaming: boolean;
+  rating: FeedbackValue | null;
+  onRate: (rating: FeedbackValue | null) => void;
   onSelectSpeech: () => void;
 }
 
@@ -16,10 +20,11 @@ export function AssistantMessage({
   messageId,
   reply,
   isStreaming,
+  rating,
+  onRate,
   onSelectSpeech,
 }: AssistantMessageProps) {
   const [copied, setCopied] = useState(false);
-  const [rating, setRating] = useState<"up" | "down" | null>(null);
   const speech = useAssistantSpeech(reply, isStreaming, canPlay);
 
   async function copyReply() {
@@ -29,11 +34,11 @@ export function AssistantMessage({
     window.setTimeout(() => setCopied(false), 1400);
   }
 
-  async function rateReply(value: "up" | "down") {
+  async function rateReply(value: FeedbackValue) {
     // 再次点击当前评价时删除数据库里的反馈，作为取消操作。
     if (rating === value) {
       await removeFeedback(messageId);
-      setRating(null);
+      onRate(null);
       return;
     }
 
@@ -43,7 +48,7 @@ export function AssistantMessage({
 
     // 服务端保存成功后再更新按钮状态，确保页面状态与数据库一致。
     await saveFeedback(messageId, value, reason?.trim() ?? "");
-    setRating(value);
+    onRate(value);
   }
 
   const speechIsActive = canPlay && (isStreaming ? speech.autoEnabled : speech.status !== "idle");
@@ -58,7 +63,7 @@ export function AssistantMessage({
   return (
     <div className="assistant-message">
       <article className="assistant-card">
-        <p>{reply}</p>
+        <ReplyMarkdown isStreaming={isStreaming} reply={reply} />
       </article>
       <div aria-label="回复操作" className="message-actions" role="group">
         <button
