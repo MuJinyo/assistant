@@ -118,7 +118,9 @@ deploy-web-staging:
 
 
 deploy-web-production:
-  extends: .frontend-app-deploy-template
+  extends:
+    - .frontend-app-deploy-template
+    - .production-deploy-target
 
   variables:
     FRONTEND_APP: web

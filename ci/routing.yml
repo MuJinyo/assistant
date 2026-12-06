@@ -78,11 +78,29 @@ deploy-routing-staging:
 
 
 deploy-routing-production:
-  extends: .caddy-deploy-template
+  extends:
+    - .deploy-base
+    - .production-deploy-target
 
   variables:
     DEPLOY_ENVIRONMENT: production
 
+  script:
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "test -f /etc/caddy/Caddyfile && install -d -m 755 /srv/config/zhushou && install -d -o caddy -g caddy -m 750 /srv/config/caddy/data && install -d -m 755 /etc/systemd/system/caddy.service.d && caddy version"
+    - rsync -az -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" deploy/production/caddy-data.conf "$DEPLOY_USER@$DEPLOY_HOST:/etc/systemd/system/caddy.service.d/zhushou.conf"
+    - rsync -az --backup --suffix=.previous -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" deploy/production/Caddyfile "$DEPLOY_USER@$DEPLOY_HOST:/srv/config/zhushou/Caddyfile"
+    - rsync -az -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" deploy/production/apply-caddy.sh "$DEPLOY_USER@$DEPLOY_HOST:/srv/config/zhushou/apply-caddy.sh"
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "systemctl daemon-reload && sh /srv/config/zhushou/apply-caddy.sh && systemctl restart caddy && systemctl is-active --quiet caddy"
+
+  environment:
+    name: production-routing
+
+  resource_group: frontend-routing-production
+
   rules:
     - if: '$CI_COMMIT_BRANCH == "main"'
-      changes: *routing_changes
+      changes:
+        - deploy/production/**
+        - ci/routing.yml
+        - ci/deploy.yml
+        - .gitlab-ci.yml

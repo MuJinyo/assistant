@@ -115,7 +115,9 @@ deploy-admin-staging:
 
 
 deploy-admin-production:
-  extends: .frontend-app-deploy-template
+  extends:
+    - .frontend-app-deploy-template
+    - .production-deploy-target
 
   variables:
     FRONTEND_APP: admin

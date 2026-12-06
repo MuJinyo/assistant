@@ -26,6 +26,14 @@
   # 子 job 的 before_script 会替换模板里的整个 before_script。
   # 这里写好后，前端和后端的部署 job 都会先执行这些准备步骤。
   before_script:
+    # 项目级 DEPLOY_* 变量的优先级高于 job 变量，因此在 shell 中显式覆盖生产目标。
+    - |
+      if [ "${DEPLOY_ENVIRONMENT:-}" = production ]; then
+        export DEPLOY_HOST=101.42.7.217
+        export DEPLOY_USER=root
+        export DEPLOY_ROOT=/srv/www/zhushou
+        export DEPLOY_ENV_ROOT=/srv/config/zhushou
+      fi
     # -------------------------------------------------------------------------
     # 1. 安装 SSH、文件同步、HTTP 请求和 JSON 处理工具
     # -------------------------------------------------------------------------
@@ -98,8 +106,10 @@
     # jq 从接口返回的 JSON 数组中找出指定名称的文件，并取出它的 id。 从接口找到返回name=zhushou-gitlab-ci-key的id
     # 去$GITLAB_API_URL/projects/$CI_PROJECT_ID/secure_files这里面找的
     # head -n 1 只保留第一个结果，避免同名文件导致变量里出现多行内容。
-    - SSH_KEY_ID="$(printf '%s' "$SECURE_FILES" | jq -r '.[] | select(.name == "zhushou-gitlab-ci-key") | .id' | head -n 1)"
-    - SSH_HOSTS_ID="$(printf '%s' "$SECURE_FILES" | jq -r '.[] | select(.name == "zhushou-known-hosts") | .id' | head -n 1)"
+    - SSH_KEY_NAME="${DEPLOY_SSH_KEY_FILE:-zhushou-gitlab-ci-key}"
+    - SSH_HOSTS_NAME="${DEPLOY_SSH_HOSTS_FILE:-zhushou-known-hosts}"
+    - SSH_KEY_ID="$(printf '%s' "$SECURE_FILES" | jq -r --arg name "$SSH_KEY_NAME" '.[] | select(.name == $name) | .id' | head -n 1)"
+    - SSH_HOSTS_ID="$(printf '%s' "$SECURE_FILES" | jq -r --arg name "$SSH_HOSTS_NAME" '.[] | select(.name == $name) | .id' | head -n 1)"
 
     # 如果 jq 没有找到文件，变量会是空字符串。
     # 这里提前报出容易理解的错误，避免后面 SSH 命令出现更难排查的问题。
@@ -123,3 +133,9 @@
     # 私钥和 known_hosts 不应该让其他系统用户可以读取，
     # 所以下载完成后统一改成仅文件所有者可读写。
     - chmod 600 "$HOME/.ssh/id_ed25519" "$HOME/.ssh/known_hosts"
+
+# 生产环境单独使用新服务器和 SSH 凭据；其他环境继承原变量。
+.production-deploy-target:
+  variables:
+    DEPLOY_SSH_KEY_FILE: "zhushou-production-ci-key"
+    DEPLOY_SSH_HOSTS_FILE: "zhushou-production-known-hosts"

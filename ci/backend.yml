@@ -123,6 +123,7 @@ check-backend:
         - .gitlab-ci.yml
         - ci/deploy.yml
         - ci/backend.yml
+        - deploy/production/**
 
     # 普通分支推送使用同一份后端变化范围。
     - if: '$CI_COMMIT_BRANCH'
@@ -168,13 +169,41 @@ deploy-backend-staging:
       changes: *backend_changes
 
 
+build-backend-production:
+  stage: build
+  needs: [check-backend]
+  script:
+    - npm install --global bun@1.4.4
+    - bun build server/src/index.ts --target=bun --outfile=production-dist/index.js
+  artifacts:
+    paths:
+      - production-dist/index.js
+    expire_in: 1 day
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      changes: *backend_changes
+
 deploy-backend-production:
-  extends: .backend-deploy-template
+  extends:
+    - .deploy-base
+    - .production-deploy-target
 
   variables:
     DEPLOY_ENVIRONMENT: production
 
-  needs: [check-backend]
+  needs: [build-backend-production]
+
+  script:
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "set -eu; id -u zhushou >/dev/null 2>&1 || useradd --system --home-dir '$DEPLOY_ROOT' --shell /usr/sbin/nologin zhushou; install -d -m 755 '$DEPLOY_ROOT/backend/production'; install -d -o zhushou -g zhushou -m 750 '$DEPLOY_ROOT/data'; install -d -m 755 '$DEPLOY_ENV_ROOT'; if test -x /root/.bun/bin/bun; then BUN_SOURCE=/root/.bun/bin/bun; else BUN_SOURCE=\$(command -v bun); fi; test -n \"\$BUN_SOURCE\" && { test \"\$BUN_SOURCE\" = /usr/local/bin/bun || install -m 755 \"\$BUN_SOURCE\" /usr/local/bin/bun; }"
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "test -s '$DEPLOY_ENV_ROOT/production.env' && chown root:zhushou '$DEPLOY_ENV_ROOT/production.env' && chmod 640 '$DEPLOY_ENV_ROOT/production.env'"
+    - rsync -az -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" production-dist/index.js "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_ROOT/backend/production/index.js"
+    - rsync -az -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" deploy/production/zhushou.service "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_ROOT/backend/production/zhushou.service"
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "/usr/local/bin/bun -e 'import { DatabaseSync } from \"node:sqlite\"; const db = new DatabaseSync(\":memory:\"); db.exec(\"SELECT 1\"); db.close()' && install -m 644 '$DEPLOY_ROOT/backend/production/zhushou.service' /etc/systemd/system/zhushou.service && systemctl daemon-reload && systemctl enable zhushou.service && systemctl restart zhushou.service && systemctl is-active --quiet zhushou.service && for attempt in 1 2 3 4 5; do curl --fail --silent http://127.0.0.1:13000/api/health && exit 0; sleep 1; done; exit 1"
+
+  environment:
+    name: production
+
+  resource_group: backend-production
 
   rules:
     # main 分支发布到 Production。
