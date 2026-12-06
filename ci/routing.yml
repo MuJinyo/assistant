@@ -1,0 +1,106 @@
+# =============================================================================
+# Caddy 路由配置发布
+# =============================================================================
+# web 和 admin 是独立发布的应用，但它们共用同一个域名和 Caddy。
+#
+# Caddy 负责把请求分到两个目录：
+#
+# - /admin/* -> frontend/<环境>/admin
+# - 其他路径 -> frontend/<环境>/web
+#
+# 因此只有 Caddyfile、Caddy Compose 或相关 CI 配置变化时，
+# 才需要单独更新路由。普通 web/admin 代码发布不会重复 reload Caddy。
+# =============================================================================
+
+
+.caddy-deploy-template:
+  # 复用所有远程部署共用的 SSH 和 Secure Files 准备步骤。
+  extends: .deploy-base
+
+  script:
+    # 确保服务器上的 Caddy 配置目录存在。
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p /opt/deploy/caddy"
+
+    # 同步域名、静态目录和反向代理规则。
+    - rsync -az -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" "$CI_PROJECT_DIR/docker/Caddyfile" "$DEPLOY_USER@$DEPLOY_HOST:/opt/deploy/caddy/Caddyfile"
+
+    # Compose 文件主要定义 Caddy 的挂载目录、端口和网络。
+    # 初始拆分目录时，这份文件也必须同步，Caddy 才能挂载新的 web/admin 结构。
+    - rsync -az -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" "$CI_PROJECT_DIR/docker/caddy.compose.yml" "$DEPLOY_USER@$DEPLOY_HOST:/opt/deploy/caddy/compose.yaml"
+
+    # 应用 Compose 配置。
+    #
+    # up -d 只在配置有变化时重建容器；
+    # Caddy 的证书和配置使用命名卷保存，重建容器不会丢失证书。
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "docker compose -f /opt/deploy/caddy/compose.yaml up -d"
+
+    # 容器已经启动后，再热加载 Caddyfile。
+    # 如果配置语法有误，本 job 会失败，便于及时发现路由问题。
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "docker compose -f /opt/deploy/caddy/compose.yaml exec -T caddy caddy reload --config /etc/caddy/Caddyfile"
+
+  environment:
+    name: $DEPLOY_ENVIRONMENT-routing
+
+  # 同一个环境只允许一个路由发布任务运行。
+  resource_group: frontend-routing-$DEPLOY_ENVIRONMENT
+
+
+# -----------------------------------------------------------------------------
+# 三个环境分别更新 Caddy
+# -----------------------------------------------------------------------------
+# &routing_changes 被第一条规则定义，后面两条规则通过 *routing_changes 复用。
+
+deploy-routing-development:
+  extends: .caddy-deploy-template
+
+  variables:
+    DEPLOY_ENVIRONMENT: development
+
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+      changes: &routing_changes
+        - docker/Caddyfile
+        - docker/caddy.compose.yml
+        - .gitlab-ci.yml
+        - ci/deploy.yml
+        - ci/routing.yml
+
+
+deploy-routing-staging:
+  extends: .caddy-deploy-template
+
+  variables:
+    DEPLOY_ENVIRONMENT: staging
+
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "staging"'
+      changes: *routing_changes
+
+
+deploy-routing-production:
+  extends:
+    - .deploy-base
+    - .production-deploy-target
+
+  variables:
+    DEPLOY_ENVIRONMENT: production
+
+  script:
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "test -f /etc/caddy/Caddyfile && install -d -m 755 /srv/config/zhushou && install -d -o caddy -g caddy -m 750 /srv/config/caddy/data && install -d -m 755 /etc/systemd/system/caddy.service.d && caddy version"
+    - rsync -az -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" deploy/production/caddy-data.conf "$DEPLOY_USER@$DEPLOY_HOST:/etc/systemd/system/caddy.service.d/zhushou.conf"
+    - rsync -az --backup --suffix=.previous -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" deploy/production/Caddyfile "$DEPLOY_USER@$DEPLOY_HOST:/srv/config/zhushou/Caddyfile"
+    - rsync -az -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" deploy/production/apply-caddy.sh "$DEPLOY_USER@$DEPLOY_HOST:/srv/config/zhushou/apply-caddy.sh"
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "systemctl daemon-reload && sh /srv/config/zhushou/apply-caddy.sh && systemctl restart caddy && systemctl is-active --quiet caddy"
+
+  environment:
+    name: production-routing
+
+  resource_group: frontend-routing-production
+
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      changes:
+        - deploy/production/**
+        - ci/routing.yml
+        - ci/deploy.yml
+        - .gitlab-ci.yml

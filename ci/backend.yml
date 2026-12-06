@@ -1,28 +1,116 @@
-# 后端部署模板：通过 SSH 同步代码，在服务器上用 Compose 构建并更新 Node 服务。
+# =============================================================================
+# 后端检查与部署
+# =============================================================================
+# 后端和前端最大的不同：
+#
+# - 前端在 GitLab Runner 里构建，只把 public/ 静态文件上传服务器。
+# - 后端把源代码同步到服务器，再由服务器上的 Docker 构建镜像并启动容器。
+#
+# 本文件按下面的顺序工作：
+#
+# 1. check-backend：检查后端代码、类型并运行测试。
+# 2. deploy-backend-*：检查通过后，把代码发到对应环境并启动容器。
+#
+# 只有后端、共享包或后端容器相关文件发生变化时才执行这些 job。
+# =============================================================================
+
+
+# -----------------------------------------------------------------------------
+# 后端部署模板
+# -----------------------------------------------------------------------------
+# 点号开头的 .backend-deploy-template 是隐藏模板，不会自己运行。
+# 三个环境的后端发布 job 都复用它。
+#
+# 每个环境都有三样彼此独立的东西：
+#
+# - 代码目录：$DEPLOY_ROOT/backend/<环境名>
+# - Compose 项目名：zhushou-backend-<环境名>
+# - 密钥文件：$DEPLOY_ENV_ROOT/<环境名>.env
+#
+# 独立目录和项目名可以保证 Development、Staging、Production
+# 的容器与数据不会互相混在一起。
 .backend-deploy-template:
+  # 继承 ci/deploy.yml 里的公共部署准备步骤。
   extends: .deploy-base
+
   script:
+    # DEPLOY_ENV_ROOT 是服务器上存放环境文件的目录，
+    # 例如 /opt/deploy/secrets/zhushou。
+    # 如果没配置这个 GitLab CI/CD 变量，job 会立即给出明确错误。
     - ': "${DEPLOY_ENV_ROOT:?Set the GitLab CI/CD variable DEPLOY_ENV_ROOT}"'
-    # 每个环境拥有独立的代码目录、Compose 项目名和服务器环境变量文件。
+
+    # ${DEPLOY_ROOT%/} 会去掉 DEPLOY_ROOT 末尾的斜杠，
+    # 防止最终路径里出现双斜杠。
+    #
+    # 以 staging 为例，最终会是：
+    # <DEPLOY_ROOT>/backend/staging
     - REMOTE_DIR="${DEPLOY_ROOT%/}/backend/${DEPLOY_ENVIRONMENT}"
+
+    # 以 staging 为例，最终会是：
+    # <DEPLOY_ENV_ROOT>/staging.env
     - REMOTE_ENV_FILE="${DEPLOY_ENV_ROOT%/}/${DEPLOY_ENVIRONMENT}.env"
+
+    # 在服务器上创建当前环境自己的代码目录。
     - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$REMOTE_DIR'"
-    # 排除本地数据、依赖、构建产物及密钥文件，不覆盖服务器环境配置。
+
+    # 把代码从 Runner 同步到服务器。
+    #
+    # --delete 会删除服务器代码目录中本次同步后不存在的旧文件，
+    # 这样服务器不会继续运行已经删掉的旧代码。
+    #
+    # 但下面这些内容必须排除：
+    # - .git/：服务器不需要 Git 历史。
+    # - node_modules/：服务器会在 Docker 构建时重新安装依赖。
+    # - data/：SQLite 数据库等运行数据不能删。
+    # - dist/：本地构建结果不应该传到服务器。
+    # - .env 和 .env.*：密钥只能在服务器 secrets 目录，绝不从仓库覆盖。
+    # - .gitlab-ci copy.yml：旧版 CI 备份，不需要放到后端运行目录。
+    #
+    # 特别注意：data/ 被排除后，--delete 也不会删除服务器上的 data/，
+    # 这是保护线上数据库的重要配置。
     - rsync -az --delete --exclude=.git/ --exclude=node_modules/ --exclude=data/ --exclude=dist/ --exclude=.env --exclude='.env.*' --exclude='.gitlab-ci copy.yml' -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" "$CI_PROJECT_DIR/" "$DEPLOY_USER@$DEPLOY_HOST:$REMOTE_DIR/"
-    # 用对应环境的 .env 构建并启动服务；环境文件需预先放在服务器 secrets 目录。
+
+    # 登录服务器，在刚刚同步好的代码目录里执行 Docker Compose。
+    #
+    # 各参数的作用：
+    # - test -f：先确认环境文件真的存在；不存在时立刻失败。
+    # - --project-name：给 Compose 项目一个独立名称，
+    #   让三个环境即使在同一台服务器上也能分别管理。
+    # - --env-file：从服务器上的环境文件读取 API Key 等配置。
+    # - up -d：启动或更新容器，并让它在后台运行。
+    # - --build：代码同步后重新构建镜像，确保最新代码进入容器。
+    # - --remove-orphans：清理以前创建、但新配置里已经不需要的旧容器。
     - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "cd '$REMOTE_DIR' && test -f '$REMOTE_ENV_FILE' && DEPLOY_ENVIRONMENT='$DEPLOY_ENVIRONMENT' docker compose --project-name 'zhushou-backend-${DEPLOY_ENVIRONMENT}' --env-file '$REMOTE_ENV_FILE' -f docker/backend.compose.yml up -d --build --remove-orphans"
+
+  # 在 GitLab 的“环境”页面记录本次部署属于哪个环境。
   environment:
     name: $DEPLOY_ENVIRONMENT
+
+  # 同一环境的后端发布任务排队执行，
+  # 避免两个 Docker 构建同时修改同一个代码目录和 Compose 项目。
   resource_group: backend-$DEPLOY_ENVIRONMENT
 
-# 后端检查只在服务端、共享代码或容器定义发生变化时运行。
+
+# -----------------------------------------------------------------------------
+# 后端代码检查
+# -----------------------------------------------------------------------------
 check-backend:
   stage: check
+
   script:
+    # lint 检查代码写法，typecheck 检查 TypeScript 类型。
     - pnpm exec oxlint server packages/shared
     - pnpm --filter @knowledge/server run typecheck
+
+    # 运行后端测试，确认原有功能没有被改坏。
     - pnpm test
+
   rules:
+    # &backend_changes 定义一个可复用的文件范围，
+    # 后面的 *backend_changes 会直接引用它。
+    #
+    # 只有下面这些路径发生变化时才运行后端检查。
+    # CI 文件本身也在列表里，是为了让 CI 配置改动能够被执行和验证。
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       changes: &backend_changes
         - server/**
@@ -35,32 +123,89 @@ check-backend:
         - .gitlab-ci.yml
         - ci/deploy.yml
         - ci/backend.yml
+        - deploy/production/**
+
+    # 普通分支推送使用同一份后端变化范围。
     - if: '$CI_COMMIT_BRANCH'
       changes: *backend_changes
 
+
+# -----------------------------------------------------------------------------
+# 发布到三个环境
+# -----------------------------------------------------------------------------
+# 三个 job 都继承 .backend-deploy-template，
+# 只通过 DEPLOY_ENVIRONMENT 区分环境。
+#
+# 后端没有单独的 build job：
+# 镜像构建发生在服务器的 docker compose up --build 这一步。
+# 因此这里 needs 等待的是前面的 check-backend。
+
+
 deploy-backend-development:
   extends: .backend-deploy-template
+
   variables:
     DEPLOY_ENVIRONMENT: development
+
   needs: [check-backend]
+
   rules:
+    # develop 分支发布到 Development。
     - if: '$CI_COMMIT_BRANCH == "develop"'
       changes: *backend_changes
 
+
 deploy-backend-staging:
   extends: .backend-deploy-template
+
   variables:
     DEPLOY_ENVIRONMENT: staging
+
   needs: [check-backend]
+
   rules:
+    # staging 分支发布到 Staging。
     - if: '$CI_COMMIT_BRANCH == "staging"'
       changes: *backend_changes
 
+
+build-backend-production:
+  stage: build
+  needs: [check-backend]
+  script:
+    - npm install --global bun@1.4.4
+    - bun build server/src/index.ts --target=bun --outfile=production-dist/index.js
+  artifacts:
+    paths:
+      - production-dist/index.js
+    expire_in: 1 day
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      changes: *backend_changes
+
 deploy-backend-production:
-  extends: .backend-deploy-template
+  extends:
+    - .deploy-base
+    - .production-deploy-target
+
   variables:
     DEPLOY_ENVIRONMENT: production
-  needs: [check-backend]
+
+  needs: [build-backend-production]
+
+  script:
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "set -eu; id -u zhushou >/dev/null 2>&1 || useradd --system --home-dir '$DEPLOY_ROOT' --shell /usr/sbin/nologin zhushou; install -d -m 755 '$DEPLOY_ROOT/backend/production'; install -d -o zhushou -g zhushou -m 750 '$DEPLOY_ROOT/data'; install -d -m 755 '$DEPLOY_ENV_ROOT'; if test -x /root/.bun/bin/bun; then BUN_SOURCE=/root/.bun/bin/bun; else BUN_SOURCE=\$(command -v bun); fi; test -n \"\$BUN_SOURCE\" && { test \"\$BUN_SOURCE\" = /usr/local/bin/bun || install -m 755 \"\$BUN_SOURCE\" /usr/local/bin/bun; }"
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "test -s '$DEPLOY_ENV_ROOT/production.env' && chown root:zhushou '$DEPLOY_ENV_ROOT/production.env' && chmod 640 '$DEPLOY_ENV_ROOT/production.env'"
+    - rsync -az -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" production-dist/index.js "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_ROOT/backend/production/index.js"
+    - rsync -az -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" deploy/production/zhushou.service "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_ROOT/backend/production/zhushou.service"
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "/usr/local/bin/bun -e 'import { DatabaseSync } from \"node:sqlite\"; const db = new DatabaseSync(\":memory:\"); db.exec(\"SELECT 1\"); db.close()' && install -m 644 '$DEPLOY_ROOT/backend/production/zhushou.service' /etc/systemd/system/zhushou.service && systemctl daemon-reload && systemctl enable zhushou.service && systemctl restart zhushou.service && systemctl is-active --quiet zhushou.service && for attempt in 1 2 3 4 5; do curl --fail --silent http://127.0.0.1:13000/api/health && exit 0; sleep 1; done; exit 1"
+
+  environment:
+    name: production
+
+  resource_group: backend-production
+
   rules:
+    # main 分支发布到 Production。
     - if: '$CI_COMMIT_BRANCH == "main"'
       changes: *backend_changes

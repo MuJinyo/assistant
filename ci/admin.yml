@@ -1,0 +1,131 @@
+# =============================================================================
+# 管理后台（@knowledge/admin）
+# =============================================================================
+# 这条流水线只负责 admin 子应用：
+#
+# 1. check-admin：检查 admin 和共享包。
+# 2. build-admin：生成 admin/dist 构建产物。
+# 3. deploy-admin-*：把 admin/dist 发布到对应环境。
+#
+# 只修改 web 时，本文件中的 job 不会运行。
+# admin 的 Vite base 是 /admin/，因此构建后的资源地址会自动带 /admin 前缀。
+# =============================================================================
+
+
+# -----------------------------------------------------------------------------
+# 检查 admin
+# -----------------------------------------------------------------------------
+check-admin:
+  stage: check
+
+  script:
+    # 只检查 admin 和两个前端共享的 packages/shared。
+    - pnpm exec oxlint admin packages/shared
+
+    # 检查 admin 的 TypeScript 类型。
+    - pnpm --filter @knowledge/admin run typecheck
+
+  rules:
+    # &admin_changes 定义哪些改动需要发布 admin，
+    # 后面的 *admin_changes 会复用这份清单。
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: &admin_changes
+        # admin 自己发生变化。
+        - admin/**
+
+        # 共享包变化会影响 admin，必须重新检查和发布。
+        - packages/shared/**
+
+        # 依赖或工作区变化可能影响构建结果。
+        - pnpm-lock.yaml
+        - pnpm-workspace.yaml
+        - package.json
+
+        # CI 或 admin 发布逻辑变化时，也需要实际跑一遍验证。
+        - .gitlab-ci.yml
+        - ci/deploy.yml
+        - ci/frontend-base.yml
+        - ci/admin.yml
+
+    # 环境分支合并后的普通分支流水线。
+    - if: '$CI_COMMIT_BRANCH'
+      changes: *admin_changes
+
+
+# -----------------------------------------------------------------------------
+# 构建 admin
+# -----------------------------------------------------------------------------
+build-admin:
+  stage: build
+
+  # 只有 check-admin 成功后才开始构建。
+  needs: [check-admin]
+
+  script:
+    - pnpm --filter @knowledge/admin run build
+
+  artifacts:
+    # Vite 默认把管理后台输出到 admin/dist。
+    paths:
+      - admin/dist/
+    expire_in: 1 day
+
+  rules:
+    # 构建触发条件和 check-admin 完全一致。
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: *admin_changes
+
+    - if: '$CI_COMMIT_BRANCH'
+      changes: *admin_changes
+
+
+# -----------------------------------------------------------------------------
+# 发布 admin
+# -----------------------------------------------------------------------------
+# 三个环境复用 ci/frontend-base.yml 中的发布模板。
+
+deploy-admin-development:
+  extends: .frontend-app-deploy-template
+
+  variables:
+    FRONTEND_APP: admin
+    DEPLOY_ENVIRONMENT: development
+
+  needs: [build-admin]
+
+  rules:
+    # develop 分支合并后发布到 Development。
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+      changes: *admin_changes
+
+
+deploy-admin-staging:
+  extends: .frontend-app-deploy-template
+
+  variables:
+    FRONTEND_APP: admin
+    DEPLOY_ENVIRONMENT: staging
+
+  needs: [build-admin]
+
+  rules:
+    # staging 分支合并后发布到 Staging。
+    - if: '$CI_COMMIT_BRANCH == "staging"'
+      changes: *admin_changes
+
+
+deploy-admin-production:
+  extends:
+    - .frontend-app-deploy-template
+    - .production-deploy-target
+
+  variables:
+    FRONTEND_APP: admin
+    DEPLOY_ENVIRONMENT: production
+
+  needs: [build-admin]
+
+  rules:
+    # main 分支合并后发布到 Production。
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      changes: *admin_changes

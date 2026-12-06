@@ -1,0 +1,58 @@
+# =============================================================================
+# web 和 admin 共用的前端发布模板
+# =============================================================================
+# web 和 admin 是两个独立子应用，各自有检查、构建和部署 job。
+# 但最终发布静态文件的方式相同：
+#
+# 1. 保证当前子应用的远程目录存在。
+# 2. 把该子应用的 dist/ 上传到对应环境。
+#
+# 因此这里只定义隐藏模板，不直接创建可执行 job。
+# ci/web.yml 和 ci/admin.yml 会通过 extends 复用这个模板。
+# =============================================================================
+
+
+.frontend-app-deploy-template:
+  # 继承 ci/deploy.yml 里的公共部署准备步骤：
+  # 安装 SSH/rsync、检查变量并下载部署密钥。
+  extends: .deploy-base
+
+  variables:
+    # 子 job 必须覆盖这个变量，告诉模板当前发布哪个子应用。
+    # 目前允许的值是 web 或 admin。
+    FRONTEND_APP: ""
+
+  script:
+    # 防止模板被误用：没有指定 web/admin 时立即失败。
+    - ': "${FRONTEND_APP:?Set FRONTEND_APP to web or admin}"'
+
+    # 每个环境的两个子应用使用完全独立的目录。
+    #
+    # 例如 staging 分支最终会得到：
+    # - /opt/deploy/apps/zhushou/frontend/staging/web
+    # - /opt/deploy/apps/zhushou/frontend/staging/admin
+    #
+    # 这样发布 admin 时不会覆盖 web，发布 web 时也不会覆盖 admin。
+    - REMOTE_DIR="${DEPLOY_ROOT%/}/frontend/${DEPLOY_ENVIRONMENT}/${FRONTEND_APP}"
+
+    # 在服务器上创建当前应用自己的发布目录。
+    - ssh -p "$DEPLOY_PORT" -i "$HOME/.ssh/id_ed25519" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$REMOTE_DIR'"
+
+    # 上传当前子应用的构建产物。
+    #
+    # $CI_PROJECT_DIR/$FRONTEND_APP/dist/ 在 job 中分别对应：
+    # - web/dist/
+    # - admin/dist/
+    #
+    # --delete 只会清理当前环境和当前子应用的目录，
+    # 不会删除同环境中的另一个子应用，也不会影响其他环境。
+    - rsync -az --delete -e "ssh -p $DEPLOY_PORT -i $HOME/.ssh/id_ed25519 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts" "$CI_PROJECT_DIR/$FRONTEND_APP/dist/" "$DEPLOY_USER@$DEPLOY_HOST:$REMOTE_DIR/"
+
+  # 在 GitLab 环境页面中分别显示 web/admin。
+  # 例如 staging 部署后会显示 staging-web 和 staging-admin。
+  environment:
+    name: $DEPLOY_ENVIRONMENT-$FRONTEND_APP
+
+  # web 和 admin 使用不同目录，可以按“应用 + 环境”分别排队。
+  # 两个子应用即使同时发布，也不会同时修改同一个目录。
+  resource_group: frontend-$FRONTEND_APP-$DEPLOY_ENVIRONMENT

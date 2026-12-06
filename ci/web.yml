@@ -1,0 +1,134 @@
+# =============================================================================
+# 普通用户网站（@knowledge/web）
+# =============================================================================
+# 这条流水线只负责 web 子应用：
+#
+# 1. check-web：检查 web 和共享包。
+# 2. build-web：生成 web/dist 构建产物。
+# 3. deploy-web-*：把 web/dist 发布到对应环境。
+#
+# 只修改 admin 时，本文件中的 job 不会运行。
+# 修改 packages/shared、依赖锁文件或 CI 公共配置时，
+# web 和 admin 都会运行，因为两边都依赖这些内容。
+# =============================================================================
+
+
+# -----------------------------------------------------------------------------
+# 检查 web
+# -----------------------------------------------------------------------------
+check-web:
+  stage: check
+
+  script:
+    # 只检查 web 和两个前端共享的 packages/shared。
+    - pnpm exec oxlint web packages/shared
+
+    # 检查 web 的 TypeScript 类型。
+    - pnpm --filter @knowledge/web run typecheck
+
+  rules:
+    # &web_changes 先定义一份“哪些改动需要发布 web”的清单，
+    # 后面的 *web_changes 会直接复用，避免每个 job 重复抄写。
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: &web_changes
+        # web 自己发生变化。
+        - web/**
+
+        # 共享包变化会影响 web，必须重新检查和发布。
+        - packages/shared/**
+
+        # 依赖或工作区变化可能影响构建结果。
+        - pnpm-lock.yaml
+        - pnpm-workspace.yaml
+        - package.json
+
+        # CI 或 web 发布逻辑变化时，也需要实际跑一遍验证。
+        - .gitlab-ci.yml
+        - ci/deploy.yml
+        - ci/frontend-base.yml
+        - ci/web.yml
+
+    # 环境分支合并后的普通分支流水线。
+    - if: '$CI_COMMIT_BRANCH'
+      changes: *web_changes
+
+
+# -----------------------------------------------------------------------------
+# 构建 web
+# -----------------------------------------------------------------------------
+build-web:
+  stage: build
+
+  # 只有 check-web 成功后才开始构建。
+  needs: [check-web]
+
+  script:
+    - pnpm --filter @knowledge/web run build
+
+  artifacts:
+    # Vite 默认把网站文件输出到 web/dist。
+    # 部署 job 会直接下载这份 artifact，不需要重新构建。
+    paths:
+      - web/dist/
+    expire_in: 1 day
+
+  rules:
+    # 构建触发条件和 check-web 完全一致，
+    # 避免出现“检查没跑，但构建依赖检查”的情况。
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: *web_changes
+
+    - if: '$CI_COMMIT_BRANCH'
+      changes: *web_changes
+
+
+# -----------------------------------------------------------------------------
+# 发布 web
+# -----------------------------------------------------------------------------
+# 三个环境复用 ci/frontend-base.yml 中的发布模板。
+
+deploy-web-development:
+  extends: .frontend-app-deploy-template
+
+  variables:
+    FRONTEND_APP: web
+    DEPLOY_ENVIRONMENT: development
+
+  needs: [build-web]
+
+  rules:
+    # develop 分支合并后发布到 Development。
+    - if: '$CI_COMMIT_BRANCH == "develop"'
+      changes: *web_changes
+
+
+deploy-web-staging:
+  extends: .frontend-app-deploy-template
+
+  variables:
+    FRONTEND_APP: web
+    DEPLOY_ENVIRONMENT: staging
+
+  needs: [build-web]
+
+  rules:
+    # staging 分支合并后发布到 Staging。
+    - if: '$CI_COMMIT_BRANCH == "staging"'
+      changes: *web_changes
+
+
+deploy-web-production:
+  extends:
+    - .frontend-app-deploy-template
+    - .production-deploy-target
+
+  variables:
+    FRONTEND_APP: web
+    DEPLOY_ENVIRONMENT: production
+
+  needs: [build-web]
+
+  rules:
+    # main 分支合并后发布到 Production。
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      changes: *web_changes

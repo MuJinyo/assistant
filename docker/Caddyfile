@@ -6,7 +6,8 @@ app.mj.ihoey.com {
 		reverse_proxy zhushou-backend-production:3000
 	}
 
-	# 管理后台静态文件位于 /admin，未命中具体文件时回退到其单页入口。
+	# 管理后台是独立构建产物，放在静态根目录下的 admin/。
+	# 请求 /admin/assets/x 时会读取 /srv/admin/assets/x。
 	@admin path /admin /admin/*
 	handle @admin {
 		root * /srv
@@ -14,9 +15,10 @@ app.mj.ihoey.com {
 		file_server
 	}
 
-	# 其他路径属于用户前端，支持 Vite 单页应用的路由回退。
+	# 用户前端是另一个独立构建产物，放在 web/。
+	# 首页和普通路由支持 Vite 单页应用的回退。
 	handle {
-		root * /srv
+		root * /srv/web
 		try_files {path} {path}/ /index.html
 		file_server
 	}
@@ -29,7 +31,7 @@ stage.app.mj.ihoey.com {
 		reverse_proxy zhushou-backend-staging:3000
 	}
 
-	# 管理后台静态文件位于 /admin，未命中具体文件时回退到其单页入口。
+	# 管理后台是独立构建产物，放在静态根目录下的 admin/。
 	@admin path /admin /admin/*
 	handle @admin {
 		root * /srv-staging
@@ -37,9 +39,9 @@ stage.app.mj.ihoey.com {
 		file_server
 	}
 
-	# 其他路径属于用户前端，支持 Vite 单页应用的路由回退。
+	# 用户前端是独立构建产物，放在 web/。
 	handle {
-		root * /srv-staging
+		root * /srv-staging/web
 		try_files {path} {path}/ /index.html
 		file_server
 	}
@@ -52,7 +54,7 @@ dev.app.mj.ihoey.com {
 		reverse_proxy zhushou-backend-development:3000
 	}
 
-	# 管理后台静态文件位于 /admin，未命中具体文件时回退到其单页入口。
+	# 管理后台是独立构建产物，放在静态根目录下的 admin/。
 	@admin path /admin /admin/*
 	handle @admin {
 		root * /srv-development
@@ -60,9 +62,9 @@ dev.app.mj.ihoey.com {
 		file_server
 	}
 
-	# 其他路径属于用户前端，支持 Vite 单页应用的路由回退。
+	# 用户前端是独立构建产物，放在 web/。
 	handle {
-		root * /srv-development
+		root * /srv-development/web
 		try_files {path} {path}/ /index.html
 		file_server
 	}

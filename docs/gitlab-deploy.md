@@ -3,27 +3,30 @@
 ## 配置位置
 
 - `.gitlab-ci.yml` 负责全局阶段、Node/pnpm 环境和流水线入口。
-- `ci/frontend.yml` 负责构建并发布 `web` 和 `admin` 静态页面。
+- `ci/web.yml` 负责检查、构建并发布普通用户网站。
+- `ci/admin.yml` 负责检查、构建并发布管理后台。
+- `ci/frontend-base.yml` 保存两个前端子应用共用的静态文件发布模板。
+- `ci/routing.yml` 在 Caddy 配置变化时更新域名和静态目录路由。
 - `ci/backend.yml` 负责检查并发布 Node API。
 - `docker/` 保存后端镜像和 Caddy 的配置。
 
-根配置通过 `include` 同时加载前后端任务。两个任务根据变更路径分别运行，前后端静态页面和 Node API 可以独立发布。
+根配置通过 `include` 同时加载各部分任务。`web`、`admin` 和后端根据变更路径分别运行，任何一个子应用都可以独立发布。
 
 ## 分支与目录
 
 | 分支 | 环境 | 前端静态目录 | 后端 Compose 项目 |
 | --- | --- | --- | --- |
-| `develop` | development | `/opt/deploy/apps/zhushou/frontend/development` | `zhushou-backend-development` |
-| `staging` | staging | `/opt/deploy/apps/zhushou/frontend/staging` | `zhushou-backend-staging` |
-| `main` | production | `/opt/deploy/apps/zhushou/frontend/production` | `zhushou-backend-production` |
+| `develop` | development | `/opt/deploy/apps/zhushou/frontend/development/{web,admin}` | `zhushou-backend-development` |
+| `staging` | staging | `/opt/deploy/apps/zhushou/frontend/staging/{web,admin}` | `zhushou-backend-staging` |
+| `main` | production | `/srv/www/zhushou/frontend/production/{web,admin}` | Bun + `zhushou.service` |
 
-Caddy 从各环境静态目录提供用户页和 `/admin/` 管理页，并把 `/api` 和语音 WebSocket 转发到对应 Node 容器。线上入口是 `https://app.mj.ihoey.com`，staging 入口是 `https://stage.app.mj.ihoey.com`，development 入口是 `https://dev.app.mj.ihoey.com`。前端 API 使用同源相对路径，不需要额外的 CORS 配置。
+Caddy 从各环境的 `web/` 目录提供用户页，从 `admin/` 目录提供 `/admin/` 管理页，并转发 `/api` 和语音 WebSocket。新生产入口是 `https://101.42.7.217`；旧域名 `https://app.mj.ihoey.com` 暂时仍指向旧服务器。staging 入口是 `https://stage.app.mj.ihoey.com`，development 入口是 `https://dev.app.mj.ihoey.com`。前端 API 使用同源相对路径。
 
-服务器上的 Caddy Compose 配置对应仓库中的 `docker/caddy.compose.yml`，需要同时挂载 production、staging 和 development 静态目录。
+development 和 staging 仍使用服务器上的 Caddy Compose 配置。production 使用新服务器的系统 Caddy；部署准备和首次发布见[生产环境 Bun 部署](production-bun.md)。
 
 ## GitLab 项目变量
 
-在 **Settings > CI/CD > Variables** 添加以下受保护变量，环境范围选 `*`：
+在 **Settings > CI/CD > Variables** 添加以下受保护变量，环境范围选 `*`。这些值继续供 development 和 staging 使用；生产 job 会在脚本中切换到新服务器：
 
 | 变量 | 值 |
 | --- | --- |
@@ -41,12 +44,11 @@ Caddy 从各环境静态目录提供用户页和 `/admin/` 管理页，并把 `/
 
 ## 服务器环境文件
 
-后端部署前，在服务器创建：
+development 和 staging 后端部署前，在旧服务器创建：
 
 ```text
 /opt/deploy/secrets/zhushou/development.env
 /opt/deploy/secrets/zhushou/staging.env
-/opt/deploy/secrets/zhushou/production.env
 ```
 
 在文件中填写所需的模型、搜索和语音服务密钥，并限制权限：
@@ -55,4 +57,4 @@ Caddy 从各环境静态目录提供用户页和 `/admin/` 管理页，并把 `/
 chmod 600 /opt/deploy/secrets/zhushou/*.env
 ```
 
-这些文件不进入 Git，也不会同步到镜像。每个环境使用独立的数据目录和 Compose 项目。
+生产环境文件改为 `/srv/config/zhushou/production.env`，不会上传到 GitLab。详见[生产环境 Bun 部署](production-bun.md)。
