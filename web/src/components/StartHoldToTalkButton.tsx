@@ -80,7 +80,7 @@ export function StartHoldToTalkButton({
     recordingControllerRef.current = controller;
 
     try {
-      const session = await startTencentAsr(setInputVolume, controller.signal);
+      const session = await startTencentAsr(() => {}, controller.signal);
       speechSessionRef.current = session;
       if (cancelledRef.current || controller.signal.aborted) {
         session.cancel();

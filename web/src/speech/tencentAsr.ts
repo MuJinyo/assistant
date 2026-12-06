@@ -23,14 +23,13 @@ export interface TencentAsrSession {
 
 /**
  * 连接腾讯云实时识别并开始采集麦克风音频。
- * 返回的会话对象用于结束或取消识别；音量回调只用于驱动录音动画。
+ * 识别过程会持续通过 onText 通知调用方，返回的会话对象用于结束或取消识别。
  */
 export async function startTencentAsr(
-  onVolume: (volume: number) => void,
+  onText: (text: string) => void,
   signal?: AbortSignal,
 ): Promise<TencentAsrSession> {
   if (signal?.aborted) throw new DOMException("语音识别已取消。", "AbortError");
-
   // 浏览器必须支持麦克风访问；localhost 和 HTTPS 页面才允许调用该接口。
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error("当前浏览器无法访问麦克风，请使用 HTTPS 或 localhost。");
@@ -101,6 +100,8 @@ export async function startTencentAsr(
     isReady = true;
     if (message.result) {
       sentenceByIndex.set(message.result.index, message.result.voice_text_str);
+      // 通知页面刷新“正在识别”的预览内容。
+      onText(currentText());
     }
 
     if (message.final === 1) {
@@ -161,9 +162,6 @@ export async function startTencentAsr(
       if (isStopped || socket.readyState !== WebSocket.OPEN) return;
 
       const input = event.inputBuffer.getChannelData(0);
-      let squareSum = 0;
-      for (const sample of input) squareSum += sample * sample;
-      onVolume(Math.min(1, Math.sqrt(squareSum / input.length) * 4));
       // 把浏览器当前采样率降到腾讯云需要的 16kHz，再转换成有符号 16 位整数。
       const ratio = audioContext!.sampleRate / 16000;
       for (let index = 0; index < input.length; index += ratio) {
@@ -190,10 +188,10 @@ export async function startTencentAsr(
 
   /** 取消本次识别，释放麦克风并关闭 WebSocket，不提交识别文字。 */
   function cancel() {
+    if (isStopped) return;
     isStopped = true;
     stopMicrophone();
     socket.close();
-    rejectFinal?.(new DOMException("语音识别已取消。", "AbortError"));
   }
 
   return {
