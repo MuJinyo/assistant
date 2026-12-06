@@ -1,245 +1,213 @@
-import {
-  useEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-  type FormEvent,
-  type PointerEvent,
-} from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { startTencentAsr, type TencentAsrSession } from "../speech/tencentAsr";
 import { Icon } from "./Icon";
 
 interface ComposerProps {
-  disabled: boolean;
-  focusTextInputOnMount?: boolean;
-  inputMode: "voice" | "text";
-  onInputModeChange: (mode: "voice" | "text") => void;
+  isOpen: boolean;
+  isSending: boolean;
   onSend: (message: string) => Promise<void>;
-  stopSignal: number;
 }
 
-export function Composer({
-  disabled,
-  focusTextInputOnMount = false,
-  inputMode,
-  onInputModeChange,
-  onSend,
-  stopSignal,
-}: ComposerProps) {
+export function Composer({ isOpen, isSending, onSend }: ComposerProps) {
+  const [inputMode, setInputMode] = useState<"voice" | "text">("text");
   const [draft, setDraft] = useState("");
   const [isHolding, setIsHolding] = useState(false);
-  const [isFinalizing, setIsFinalizing] = useState(false);
-  const [inputVolume, setInputVolume] = useState(0);
+  const [isRecognizing, setIsRecognizing] = useState(false);
+  const [speechText, setSpeechText] = useState("");
   const [speechError, setSpeechError] = useState("");
-  const textInputRef = useRef<HTMLTextAreaElement>(null);
-  const shouldFocusTextInputRef = useRef(false);
   const holdingRef = useRef(false);
-  const cancelledRef = useRef(false);
+  const recordingRef = useRef<object | null>(null);
   const pointerStartYRef = useRef(0);
-  const pressTimerRef = useRef<number | null>(null);
   const speechSessionRef = useRef<TencentAsrSession | null>(null);
-  const recordingControllerRef = useRef<AbortController | null>(null);
 
-  useEffect(
-    () => () => {
-      clearPressTimer();
-      recordingControllerRef.current?.abort();
+  useEffect(() => {
+    if (!isOpen) cancelHolding();
+    return () => {
+      recordingRef.current = null;
+      holdingRef.current = false;
       speechSessionRef.current?.cancel();
-    },
-    [],
-  );
-  useEffect(() => {
-    if (stopSignal === 0) return;
-    cancelHolding();
-    setSpeechError("");
-  }, [stopSignal]);
-  useEffect(() => {
-    if ((!shouldFocusTextInputRef.current && !focusTextInputOnMount) || inputMode !== "text") {
-      return;
-    }
-    shouldFocusTextInputRef.current = false;
-    textInputRef.current?.focus();
-  }, [focusTextInputOnMount, inputMode]);
+      speechSessionRef.current = null;
+    };
+  }, [isOpen]);
 
-  async function sendDraft(event: FormEvent<HTMLFormElement>) {
+  function sendDraft(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const message = draft.trim();
-    if (!message || disabled) return;
+    if (!draft.trim() || isSending) return;
 
-    await onSend(message);
+    void onSend(draft.trim());
     setDraft("");
   }
 
-  function clearPressTimer() {
-    if (pressTimerRef.current === null) return;
-    window.clearTimeout(pressTimerRef.current);
-    pressTimerRef.current = null;
-  }
-
-  async function finishRecording(session: TencentAsrSession) {
-    if (speechSessionRef.current !== session) return;
-    const controller = recordingControllerRef.current;
-    setIsFinalizing(true);
-    setInputVolume(0);
-
+  async function finishRecording(session: TencentAsrSession, recording: object) {
+    setIsRecognizing(true);
     try {
-      // 只在松手结束录音后提交最终识别结果，不把中间识别文字显示在页面上。
       const question = (await session.stop()).trim();
-      speechSessionRef.current = null;
-      recordingControllerRef.current = null;
-      if (question) {
-        await onSend(question);
-      }
+      if (recordingRef.current === recording && question) void onSend(question);
     } catch (error) {
-      if (controller?.signal.aborted) return;
-      setSpeechError(error instanceof Error ? error.message : "语音识别失败，请重试。");
+      if (recordingRef.current === recording) {
+        setSpeechError(error instanceof Error ? error.message : "语音识别失败，请重试。");
+      }
     } finally {
-      if (speechSessionRef.current === session) speechSessionRef.current = null;
-      if (recordingControllerRef.current === controller) recordingControllerRef.current = null;
-      setIsFinalizing(false);
+      if (recordingRef.current === recording) cancelHolding();
     }
   }
 
   async function startRecording() {
-    if (holdingRef.current || isFinalizing || disabled) return;
+    if (recordingRef.current || isSending) return;
+
+    const recording = {};
+    recordingRef.current = recording;
     holdingRef.current = true;
-    cancelledRef.current = false;
     setIsHolding(true);
     setSpeechError("");
-    const controller = new AbortController();
-    recordingControllerRef.current = controller;
+    setSpeechText("");
 
     try {
-      const session = await startTencentAsr(setInputVolume, controller.signal);
-      speechSessionRef.current = session;
-      if (cancelledRef.current || controller.signal.aborted) {
+      const session = await startTencentAsr((text) => {
+        if (recordingRef.current === recording) setSpeechText(text);
+      });
+
+      if (recordingRef.current !== recording) {
         session.cancel();
-        speechSessionRef.current = null;
         return;
       }
-      // 权限弹窗期间如果已经松手，连接建立后立即取回最终识别结果。
-      if (!holdingRef.current) await finishRecording(session);
+
+      speechSessionRef.current = session;
+      // 麦克风授权期间已经松手时，连接完成后直接结束。
+      if (!holdingRef.current) await finishRecording(session, recording);
     } catch (error) {
-      if (controller.signal.aborted) return;
-      holdingRef.current = false;
-      setIsHolding(false);
-      setIsFinalizing(false);
-      setInputVolume(0);
-      setSpeechError(error instanceof Error ? error.message : "无法启动语音识别。");
-      recordingControllerRef.current = null;
-    } finally {
-      if (controller.signal.aborted) recordingControllerRef.current = null;
+      if (recordingRef.current === recording) {
+        cancelHolding();
+        setSpeechError(error instanceof Error ? error.message : "无法启动语音识别。");
+      }
     }
   }
 
-  function stopHolding(event: PointerEvent<HTMLButtonElement>) {
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    if (pressTimerRef.current !== null) {
-      clearPressTimer();
-      return;
-    }
+  function stopHolding() {
     if (!holdingRef.current) return;
+
     holdingRef.current = false;
     setIsHolding(false);
-    setIsFinalizing(true);
-    if (speechSessionRef.current) void finishRecording(speechSessionRef.current);
+    setIsRecognizing(true);
+    if (recordingRef.current && speechSessionRef.current) {
+      void finishRecording(speechSessionRef.current, recordingRef.current);
+    }
   }
 
   function cancelHolding() {
-    clearPressTimer();
     holdingRef.current = false;
-    cancelledRef.current = true;
-    setIsHolding(false);
-    setIsFinalizing(false);
-    setInputVolume(0);
-    recordingControllerRef.current?.abort();
-    recordingControllerRef.current = null;
+    recordingRef.current = null;
     speechSessionRef.current?.cancel();
     speechSessionRef.current = null;
+    setIsHolding(false);
+    setIsRecognizing(false);
+    setSpeechText("");
   }
 
-  function toggleInputMode() {
-    if (disabled || isFinalizing) return;
-    if (holdingRef.current) cancelHolding();
-    const nextMode = inputMode === "voice" ? "text" : "voice";
-    shouldFocusTextInputRef.current = nextMode === "text";
-    onInputModeChange(nextMode);
-  }
+  const isVoice = inputMode === "voice";
+  const modeLabel = isVoice ? "切换到文字输入" : "切换到语音输入";
+  const voiceLabel = isRecognizing ? "正在识别…" : isHolding ? "松手发送" : "按住说话";
+  const voiceHint = speechError || speechText || (isHolding ? "上移取消" : "");
 
   return (
     <div className="composer-area">
-      {inputMode === "voice" && (
-        <p className="hold-hint" aria-live="polite">
-          {speechError ||
-            (isFinalizing ? "正在识别…" : isHolding ? "松手发送 · 上滑取消" : "按住说话")}
+      {isVoice && voiceHint && (
+        <p aria-live="polite" className={`hold-hint${speechError ? " speech-error" : ""}`}>
+          {voiceHint}
         </p>
       )}
 
-      <div className="composer-row">
-        {inputMode === "voice" ? (
+      <form
+        className="composer-control"
+        data-mode={inputMode}
+        data-recording={isHolding || undefined}
+        onSubmit={sendDraft}
+      >
+        <button
+          aria-label={modeLabel}
+          className="mode-switch"
+          onClick={() => {
+            cancelHolding();
+            setSpeechError("");
+            setInputMode(isVoice ? "text" : "voice");
+          }}
+          title={modeLabel}
+          type="button"
+        >
+          <Icon name={isVoice ? "keyboard" : "microphone"} />
+        </button>
+
+        {isVoice ? (
           <button
-            className="voice-button"
-            disabled={disabled || isFinalizing}
+            className={`voice-button${isHolding ? " is-holding" : ""}`}
+            disabled={isSending || isRecognizing}
+            onBlur={() => {
+              if (holdingRef.current) cancelHolding();
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== " " && event.key !== "Enter") return;
+              event.preventDefault();
+              if (!event.repeat) void startRecording();
+            }}
+            onKeyUp={(event) => {
+              if (event.key !== " " && event.key !== "Enter") return;
+              event.preventDefault();
+              stopHolding();
+            }}
+            onLostPointerCapture={() => {
+              if (holdingRef.current) cancelHolding();
+            }}
             onPointerDown={(event) => {
+              if (event.button !== 0 || !event.isPrimary) return;
               event.currentTarget.setPointerCapture(event.pointerId);
               pointerStartYRef.current = event.clientY;
-              // 短按不录音；按住一小段时间后才启动语音识别。
-              pressTimerRef.current = window.setTimeout(() => {
-                pressTimerRef.current = null;
-                void startRecording();
-              }, 220);
+              void startRecording();
             }}
             onPointerMove={(event) => {
-              if (pointerStartYRef.current - event.clientY > 60) {
-                if (pressTimerRef.current !== null) clearPressTimer();
-                if (holdingRef.current) cancelHolding();
-                if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-                  event.currentTarget.releasePointerCapture(event.pointerId);
-                }
+              if (holdingRef.current && pointerStartYRef.current - event.clientY > 60) {
+                cancelHolding();
               }
             }}
             onPointerUp={stopHolding}
             onPointerCancel={cancelHolding}
             type="button"
           >
-            <span className="sr-only">按住说话</span>
-            <span className="waveform" aria-hidden="true">
-              {Array.from({ length: 25 }, (_, index) => {
-                const shape = 0.28 + Math.abs(Math.sin(index * 0.72)) * 0.72;
-                const height = isHolding ? 7 + inputVolume * shape * 34 : 9 + shape * 15;
-                return <i key={index} style={{ "--bar-height": `${height}px` } as CSSProperties} />;
-              })}
+            <span>{voiceLabel}</span>
+            <span aria-hidden="true" className="voice-waveform">
+              <i />
+              <i />
+              <i />
+              <i />
+              <i />
             </span>
           </button>
         ) : (
-          <form className="text-composer" onSubmit={sendDraft}>
+          <>
             <textarea
-              aria-label="输入育儿问题"
-              disabled={disabled}
+              aria-label="输入问题"
+              enterKeyHint="send"
               onChange={(event) => setDraft(event.target.value)}
-              placeholder="聊聊你遇到的育儿问题…"
-              ref={textInputRef}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  event.currentTarget.form?.requestSubmit();
+                }
+              }}
+              placeholder="聊聊日常…"
               rows={1}
               value={draft}
             />
-            <button aria-label="发送" disabled={!draft.trim() || disabled} type="submit">
-              <Icon name="arrow" />
+            <button
+              aria-label="发送"
+              className="send-button"
+              disabled={!draft.trim() || isSending}
+              type="submit"
+            >
+              <Icon name="send" />
             </button>
-          </form>
+          </>
         )}
-        <button
-          aria-label={inputMode === "voice" ? "切换文字输入" : "切换语音输入"}
-          className="mode-switch"
-          disabled={disabled || isFinalizing}
-          onClick={toggleInputMode}
-          title={inputMode === "voice" ? "文字输入" : "语音输入"}
-          type="button"
-        >
-          <Icon name={inputMode === "voice" ? "keyboard" : "microphone"} />
-        </button>
-      </div>
+      </form>
     </div>
   );
 }

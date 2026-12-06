@@ -1,99 +1,166 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useLayoutEffect, useRef, useState } from "react";
+import { createConversation, streamQuestion } from "../api";
 import { AssistantMessage } from "./AssistantMessage";
 import { Composer } from "./Composer";
-import { StartHoldToTalkButton } from "./StartHoldToTalkButton";
-
-interface ConversationTurn {
-  id: string;
-  question: string;
-  reply: string;
-  assistantMessageId: string;
-  isStreaming: boolean;
-}
+import { Icon } from "./Icon";
+import { Mascot } from "./Mascot";
+import { WelcomePage } from "./WelcomePage";
 
 interface ChatPageProps {
-  composerMode: "voice" | "text";
-  errorMessage: string;
-  isReplyStreaming: boolean;
-  isStarted: boolean;
-  onInputModeChange: (mode: "voice" | "text") => void;
-  onSend: (question: string) => Promise<void>;
-  onSpeechError: (message: string) => void;
-  stopSignal: number;
-  turns: ConversationTurn[];
+  isOpen: boolean;
+  onClose: () => void;
 }
 
-export function ChatPage({
-  composerMode,
-  errorMessage,
-  isReplyStreaming,
-  isStarted,
-  onInputModeChange,
-  onSend,
-  onSpeechError,
-  stopSignal,
-  turns,
-}: ChatPageProps) {
-  const lastTurnRef = useRef<HTMLDivElement>(null);
-  const [focusTextInputOnMount, setFocusTextInputOnMount] = useState(false);
+interface ChatTurn {
+  id: number;
+  attempt: number;
+  question: string;
+  reply: string;
+  messageId: string;
+  error: string;
+}
 
-  useEffect(() => {
-    lastTurnRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [turns.length]);
+export function ChatPage({ isOpen, onClose }: ChatPageProps) {
+  const conversationId = useRef("");
+  const nextAttempt = useRef(0);
+  const sending = useRef(false);
+  const scrollArea = useRef<HTMLDivElement>(null);
+  const transcript = useRef<HTMLElement>(null);
+  const followReply = useRef(true);
+  const [turns, setTurns] = useState<ChatTurn[]>([]);
+  const [activeTurnId, setActiveTurnId] = useState<number | null>(null);
+  const [speechTurnId, setSpeechTurnId] = useState<number | null>(null);
+  const isSending = activeTurnId !== null;
+  const hasTurns = turns.length > 0;
 
-  function switchToTextInput() {
-    setFocusTextInputOnMount(true);
-    onInputModeChange("text");
+  useLayoutEffect(() => {
+    const area = scrollArea.current;
+    const content = transcript.current;
+    if (!isOpen || !area || !content) return;
+
+    const scrollToLatest = () => {
+      if (followReply.current) area.scrollTop = area.scrollHeight;
+    };
+
+    const observer = new ResizeObserver(scrollToLatest);
+    observer.observe(area);
+    observer.observe(content);
+    scrollToLatest();
+    return () => observer.disconnect();
+  }, [isOpen, hasTurns, activeTurnId]);
+
+  function updateTurn(id: number, data: Partial<Pick<ChatTurn, "reply" | "messageId" | "error">>) {
+    setTurns((current) => current.map((turn) => (turn.id === id ? { ...turn, ...data } : turn)));
+  }
+
+  async function sendMessage(question: string, retryId?: number) {
+    if (sending.current) return;
+
+    const attempt = nextAttempt.current++;
+    const id = retryId ?? attempt;
+    const pending = {
+      id,
+      attempt,
+      question,
+      reply: "",
+      messageId: "",
+      error: "",
+    } satisfies ChatTurn;
+    sending.current = true;
+    followReply.current = true;
+    setActiveTurnId(id);
+    setSpeechTurnId(id);
+    setTurns((current) =>
+      retryId === undefined
+        ? [...current, pending]
+        : current.map((turn) => (turn.id === id ? pending : turn)),
+    );
+
+    try {
+      conversationId.current ||= (await createConversation()).id;
+      const response = await streamQuestion(conversationId.current, question, (reply) => {
+        updateTurn(id, { reply });
+      });
+      updateTurn(id, { reply: response.answer, messageId: response.messageId });
+    } catch (error) {
+      updateTurn(id, {
+        error: error instanceof Error ? error.message : "暂时无法发送问题，请重试。",
+      });
+    } finally {
+      sending.current = false;
+      setActiveTurnId(null);
+    }
   }
 
   return (
-    <>
-      <section className="conversation" aria-label="对话内容" aria-live="polite">
-        {turns.map((turn, index) => (
-          <div
-            className="conversation-turn"
-            key={turn.id}
-            ref={index === turns.length - 1 ? lastTurnRef : null}
-          >
-            <p className="user-question">{turn.question}</p>
-            {(turn.reply || turn.isStreaming) && (
-              <AssistantMessage
-                isStreaming={turn.isStreaming}
-                messageId={turn.assistantMessageId}
-                reply={turn.reply}
-                stopSignal={stopSignal}
-              />
-            )}
-          </div>
-        ))}
-        {errorMessage && (
-          <p className="request-error" role="alert">
-            {errorMessage}
-          </p>
-        )}
-      </section>
+    <div className="chat-panel">
+      <div className="chat-body">
+        <div className="chat-mascot-stage">
+          <Mascot
+            active={isOpen}
+            className="spotlight-mascot"
+            entrance="wave"
+            size={104}
+            working={isSending}
+          />
+          <button aria-label="关闭对话" className="close-button" onClick={onClose} type="button">
+            <Icon name="close" />
+          </button>
+        </div>
 
-      <div className="composer-dock">
-        {isStarted || composerMode === "text" ? (
-          <Composer
-            disabled={isReplyStreaming}
-            focusTextInputOnMount={focusTextInputOnMount}
-            inputMode={composerMode}
-            onInputModeChange={onInputModeChange}
-            onSend={onSend}
-            stopSignal={stopSignal}
-          />
-        ) : (
-          <StartHoldToTalkButton
-            disabled={isReplyStreaming}
-            onError={onSpeechError}
-            onSend={onSend}
-            onSwitchToText={switchToTextInput}
-            stopSignal={stopSignal}
-          />
-        )}
-        <p className="disclaimer">内容由 AI 生成，仅供参考</p>
+        <div
+          className="chat-scroll"
+          onScroll={(event) => {
+            const area = event.currentTarget;
+            followReply.current = area.scrollHeight - area.scrollTop - area.clientHeight < 40;
+          }}
+          ref={scrollArea}
+        >
+          {hasTurns ? (
+            <section aria-label="对话内容" className="conversation" ref={transcript}>
+              {turns.map((turn, index) => (
+                <Fragment key={turn.id}>
+                  <p className="user-question">{turn.question}</p>
+                  {turn.reply && (
+                    <AssistantMessage
+                      canPlay={isOpen && turn.id === speechTurnId}
+                      isStreaming={turn.id === activeTurnId}
+                      key={turn.attempt}
+                      messageId={turn.messageId}
+                      onSelectSpeech={() => setSpeechTurnId(turn.id)}
+                      reply={turn.reply}
+                    />
+                  )}
+                  {turn.id === activeTurnId && !turn.reply && (
+                    <p className="thinking" role="status">
+                      Rimi 正在思考…
+                    </p>
+                  )}
+                  {turn.error && (
+                    <div className="request-error" role="alert">
+                      <span>{turn.error}</span>
+                      {index === turns.length - 1 && (
+                        <button
+                          onClick={() => void sendMessage(turn.question, turn.id)}
+                          type="button"
+                        >
+                          重试
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </Fragment>
+              ))}
+            </section>
+          ) : (
+            <WelcomePage onAsk={(text) => void sendMessage(text)} />
+          )}
+        </div>
       </div>
-    </>
+
+      <footer className="chat-footer">
+        <Composer isOpen={isOpen} isSending={isSending} onSend={sendMessage} />
+      </footer>
+    </div>
   );
 }
