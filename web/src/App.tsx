@@ -1,82 +1,55 @@
-import { useState } from "react";
-import { createConversation, streamQuestion } from "./api";
+import { useRef, useState } from "react";
 import { ChatPage } from "./components/ChatPage";
-import { WelcomePage } from "./components/WelcomePage";
+import { Icon } from "./components/Icon";
+import { Mascot } from "./components/Mascot";
 
 export function App() {
-  const [page, setPage] = useState<"welcome" | "chat">("welcome");
-  const [initialQuestion, setInitialQuestion] = useState("");
-  const [conversationId, setConversationId] = useState("");
-  const [assistantMessageId, setAssistantMessageId] = useState("");
-  const [isReplyStreaming, setIsReplyStreaming] = useState(false);
-  const [errorMessage, setErrorMessage] = useState("");
-  const [reply, setReply] = useState("");
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [dialogState, setDialogState] = useState<"initial" | "open" | "closed">("initial");
+  const isOpen = dialogState === "open";
 
-  async function startChat(question = "") {
-    setErrorMessage("");
-    try {
-      const conversation = await createConversation();
-      setConversationId(conversation.id);
-      setInitialQuestion(question);
-      setAssistantMessageId("");
-      setReply("");
-      // 先切到聊天页，让后续到达的每段文本都能立即渲染出来。
-      setPage("chat");
-
-      if (question) {
-        setIsReplyStreaming(true);
-        try {
-          const response = await streamQuestion(conversation.id, question, setReply);
-          setAssistantMessageId(response.messageId);
-        } finally {
-          setIsReplyStreaming(false);
-        }
-      }
-    } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : "暂时无法开始对话。");
-    }
-  }
-
-  async function sendMessage(question: string) {
-    // 新一轮回复开始前清空上一条，避免把两轮回答拼在一起。
-    setAssistantMessageId("");
-    setReply("");
-    setIsReplyStreaming(true);
-    try {
-      const response = await streamQuestion(conversationId, question, setReply);
-      setAssistantMessageId(response.messageId);
-    } finally {
-      setIsReplyStreaming(false);
-    }
-  }
-
-  function goBack() {
-    setPage("welcome");
-    setInitialQuestion("");
+  function openAssistant() {
+    dialogRef.current?.showModal();
+    setDialogState("open");
   }
 
   return (
-    <main className="assistant-screen">
-      <div className="portrait-background" aria-hidden="true" />
-      <div className="background-fade" aria-hidden="true" />
-      {errorMessage && (
-        <p className="request-error" role="alert">
-          {errorMessage}
-        </p>
-      )}
+    <main className="assistant-stage">
+      <button
+        aria-controls="assistant-dialog"
+        aria-expanded={isOpen}
+        aria-haspopup="dialog"
+        className="assistant-launcher"
+        onClick={openAssistant}
+        type="button"
+      >
+        <span className="launcher-portrait">
+          <Mascot
+            active={!isOpen}
+            className="launcher-mascot"
+            entrance={dialogState === "initial" ? "walk" : undefined}
+            size={160}
+          />
+        </span>
+        <span className="launcher-label">
+          和 Rimi 聊聊 <Icon name="arrow" />
+        </span>
+      </button>
 
-      {page === "welcome" ? (
-        <WelcomePage onStartChat={startChat} />
-      ) : (
-        <ChatPage
-          assistantMessageId={assistantMessageId}
-          isReplyStreaming={isReplyStreaming}
-          initialQuestion={initialQuestion}
-          onBack={goBack}
-          onSend={sendMessage}
-          reply={reply}
-        />
-      )}
+      <dialog
+        aria-label="和 Rimi 对话"
+        className="assistant-dialog"
+        id="assistant-dialog"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) event.currentTarget.close();
+        }}
+        onClose={() => {
+          if (!dialogRef.current?.open) setDialogState("closed");
+        }}
+        ref={dialogRef}
+      >
+        <ChatPage isOpen={isOpen} onClose={() => dialogRef.current?.close()} />
+      </dialog>
     </main>
   );
 }

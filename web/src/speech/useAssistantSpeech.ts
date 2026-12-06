@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react"; // 使用 effect 同步回�
 type SpeechStatus = "idle" | "loading" | "playing";
 
 /** 通过项目 WebSocket 发送回复文字，并用 MediaSource 播放返回的 MP3 音频流。 */
-export function useAssistantSpeech(reply: string, isStreaming: boolean) {
+export function useAssistantSpeech(reply: string, isStreaming: boolean, canPlay: boolean) {
   const [status, setStatus] = useState<SpeechStatus>("idle"); // 记录当前状态，供界面显示语音按钮状态。
   const [autoEnabled, setAutoEnabled] = useState(true); // 记录是否允许回答生成时自动播报。
   const [error, setError] = useState(""); // 保存 WebSocket 或音频播放错误供界面展示。
@@ -19,24 +19,43 @@ export function useAssistantSpeech(reply: string, isStreaming: boolean) {
   const sentLengthRef = useRef(0); // 记录已发送给语音服务的回复长度，避免恢复播报时重复发送。
   const autoEnabledRef = useRef(true); // 在异步回调中同步读取自动播报开关的最新值。
   const isStreamingRef = useRef(isStreaming); // 在点击回调中读取回复是否仍在生成。
+  const wasStreamingRef = useRef(isStreaming);
   const isFinishedRef = useRef(false); // 标记服务端是否已经发完本轮音频。
   isStreamingRef.current = isStreaming; // 每次渲染都更新 ref，避免回调读到旧的生成状态。
 
   useEffect(() => {
-    const newText = reply.slice(previousLengthRef.current); // 只取本次新增的回复文字，逐段交给 TTS。
-    previousLengthRef.current = reply.length; // 更新已观察的回复长度，供下一次 effect 使用。
-
-    if (newText && autoEnabledRef.current) {
-      openSocket(); // 确保自动播报有可用的服务连接。
-      send({ type: "text", text: newText }); // 将刚生成的文字片段发送给 TTS。
-      sentLengthRef.current = reply.length; // 记录目前已经提交到 TTS 的文本位置。
+    if (!canPlay) {
+      previousLengthRef.current = reply.length;
+      wasStreamingRef.current = isStreaming;
+      if (sentLengthRef.current > 0) stop();
+      sentLengthRef.current = 0;
+      return;
     }
 
-    if (!isStreaming && sentLengthRef.current > 0 && autoEnabledRef.current) {
-      openSocket(); // 确保结束事件可以发送到当前语音连接。
-      send({ type: "finish" }); // 回复生成完成后通知 TTS 不会再有新文本。
-    }
-  }, [reply, isStreaming]);
+    let cancelled = false;
+    // StrictMode 会在首次挂载时立即清理并重新执行 effect。
+    queueMicrotask(() => {
+      if (cancelled) return;
+
+      const newText = reply.slice(previousLengthRef.current);
+      previousLengthRef.current = reply.length;
+      const shouldFinish = !isStreaming && (wasStreamingRef.current || newText.length > 0);
+      wasStreamingRef.current = isStreaming;
+      if (!autoEnabledRef.current) return;
+
+      if (newText) {
+        openSocket();
+        send({ type: "text", text: newText });
+        sentLengthRef.current = reply.length;
+      }
+
+      if (shouldFinish && socketRef.current) send({ type: "finish" });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [reply, isStreaming, canPlay]);
 
   // 组件卸载时关闭连接并清理音频资源。
   useEffect(() => () => stop(), []);
@@ -48,7 +67,7 @@ export function useAssistantSpeech(reply: string, isStreaming: boolean) {
     setStatus("loading"); // 将按钮状态切换为正在连接或准备音频。
     isFinishedRef.current = false; // 重置上一轮的结束标记。
 
-    if (!MediaSource.isTypeSupported("audio/mpeg")) {
+    if (typeof MediaSource === "undefined" || !MediaSource.isTypeSupported("audio/mpeg")) {
       setError("当前浏览器不支持流式 MP3 播放。"); // 浏览器不支持 MP3 MediaSource 时提示用户。
       setStatus("idle"); // 播放无法开始，恢复按钮的空闲状态。
       return; // 不创建无法使用的音频资源和 WebSocket。
@@ -81,6 +100,7 @@ export function useAssistantSpeech(reply: string, isStreaming: boolean) {
     };
     // 根据二进制音频帧或 JSON 状态消息执行不同处理。
     socket.onmessage = (message) => {
+      if (socketRef.current !== socket) return;
       if (message.data instanceof ArrayBuffer) {
         audioQueueRef.current.push(message.data); // 将新到达的音频片段排入播放队列。
         appendNextAudio(); // 如果缓冲区当前空闲，立即追加这段音频。
@@ -150,9 +170,9 @@ export function useAssistantSpeech(reply: string, isStreaming: boolean) {
   }
 
   // 流式时切换自动播报；回答结束后点击可重播或停止。
-  function toggle() {
+  function toggle(forceEnable = false) {
     if (isStreamingRef.current) {
-      const nextEnabled = !autoEnabledRef.current; // 反转自动播报开关。
+      const nextEnabled = forceEnable || !autoEnabledRef.current;
       autoEnabledRef.current = nextEnabled; // 同步更新 ref，供异步回调立即读取。
       setAutoEnabled(nextEnabled); // 更新界面状态。
       if (nextEnabled) {

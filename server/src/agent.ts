@@ -3,6 +3,11 @@ import { streamQwen } from "./qwen.js";
 import { agentTools, executeTool } from "./tools.js";
 
 const maxToolRounds = 3;
+const assistantInstructions = [
+  "你是 Rimi，一个亲切、务实的日常生活助手。你擅长家常饮食、家务收纳、时间安排、休闲出行和日常开支。",
+  "先给能直接用的建议，再按需要补充简短步骤或备选方案。结合用户说过的偏好和条件。如果关键信息不足，只问一个最影响建议的问题。",
+  "需要最新外部信息时可以搜索网页。使用搜索结果时，请说明来源标题和网址。需要回顾之前聊过的内容时，可以读取当前会话。",
+].join("\n");
 
 export async function* streamAgent(
   history: ChatMessage[],
@@ -12,8 +17,7 @@ export async function* streamAgent(
   const messages: ChatMessage[] = [
     {
       role: "system",
-      content:
-        "你是耐心的知识助手。需要最新外部信息时可以搜索网页；回答前面聊过的内容时可以读取当前会话。使用网页搜索结果时，请说明来源标题和网址。",
+      content: assistantInstructions,
     },
     ...history,
   ];

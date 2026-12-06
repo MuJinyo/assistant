@@ -1,54 +1,56 @@
 import { useState } from "react";
-import { Icon } from "./Icon";
+import { Icon, type IconName } from "./Icon";
 
 const questionBatches = [
-  ["课程适合多大孩子？", "零基础也能学吗？"],
-  ["每天学多久比较合适？", "怎样制定学习计划？"],
-];
+  [
+    { text: "今天晚饭吃什么？", icon: "utensils" },
+    { text: "周末想出门走走，去哪儿？", icon: "compass" },
+    { text: "房间太乱，从哪儿收起？", icon: "home" },
+  ],
+  [
+    { text: "下班后两小时怎么安排？", icon: "clock" },
+    { text: "一周买菜清单怎么列？", icon: "utensils" },
+    { text: "怎么做一份每月开销预算？", icon: "wallet" },
+  ],
+] satisfies { text: string; icon: IconName }[][];
 
 interface WelcomePageProps {
-  onStartChat: (question?: string) => void;
+  onAsk: (question: string) => void;
 }
 
-export function WelcomePage({ onStartChat }: WelcomePageProps) {
+export function WelcomePage({ onAsk }: WelcomePageProps) {
   const [batch, setBatch] = useState(0);
 
   return (
-    <>
-      <section className="welcome-card" aria-labelledby="welcome-title">
-        <h1 id="welcome-title">Hi！我是你的专属顾问 Rimi</h1>
-        <p className="welcome-description">懂教育，更懂你 — AI 顾问，解答的不只是问题，更是关心</p>
-        <p className="welcome-prompt">你关心的问题，我都能为你解答～</p>
-
-        <div className="suggestions">
-          {questionBatches[batch].map((suggestion) => (
-            <button
-              className="suggestion"
-              key={suggestion}
-              onClick={() => onStartChat(suggestion)}
-              type="button"
-            >
-              <span>{suggestion}</span>
-              <span className="suggestion-arrow" aria-hidden="true">
-                <Icon name="chevron" />
-              </span>
-            </button>
-          ))}
+    <div className="welcome-content">
+      <section aria-labelledby="suggestions-title" className="suggestions">
+        <div className="suggestions-heading">
+          <h2 id="suggestions-title">试试这些问题</h2>
+          <button
+            className="refresh-button"
+            onClick={() => setBatch((current) => (current + 1) % questionBatches.length)}
+            type="button"
+          >
+            <Icon name="refresh" /> 换一批
+          </button>
         </div>
 
-        <button
-          className="refresh-button"
-          onClick={() => setBatch((current) => (current + 1) % questionBatches.length)}
-          type="button"
-        >
-          <Icon name="refresh" />
-          换一批
-        </button>
+        <ul className="suggestion-list">
+          {questionBatches[batch].map(({ text, icon }) => (
+            <li key={text}>
+              <button className="suggestion" onClick={() => onAsk(text)} type="button">
+                <span className="suggestion-icon">
+                  <Icon name={icon} />
+                </span>
+                <span>{text}</span>
+                <span className="suggestion-arrow">
+                  <Icon name="chevron" />
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
       </section>
-
-      <button className="start-button" onClick={() => onStartChat()} type="button">
-        开始对话 <Icon name="arrow" />
-      </button>
-    </>
+    </div>
   );
 }
