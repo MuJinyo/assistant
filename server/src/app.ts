@@ -1,10 +1,13 @@
 // Hono 提供轻量的 HTTP 路由，并支持直接通过 app.request 测试接口。
+import { isIP } from "node:net";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import type { FeedbackValue, HealthResponse } from "@knowledge/shared";
 import {
   addMessage,
+  addQuestionWithinDailyLimit,
   createConversation,
+  dailyQuestionLimit,
   getConversationMessages,
   hasConversation,
   hasMessage,
@@ -15,8 +18,28 @@ import {
 import { streamAgent } from "./agent.js";
 import { createTencentAsrUrl } from "./tencent-asr.js";
 
+type ConnectionBindings = { incoming?: { socket: { remoteAddress?: string } } };
+
 // 创建 HTTP API 应用；WebSocket 升级由 index.ts 的 Node 服务负责。
-export const app = new Hono();
+export const app = new Hono<{ Bindings: ConnectionBindings }>();
+
+function normalizeIp(value: string | undefined) {
+  const address = value?.trim() ?? "";
+  if (isIP(address) === 4) return address;
+  if (isIP(address) !== 6) return undefined;
+
+  const canonical = new URL(`http://[${address.split("%", 1)[0]}]/`).hostname.slice(1, -1);
+  const mapped = /^::ffff:([0-9a-f]+):([0-9a-f]+)$/.exec(canonical);
+  return mapped
+    ? mapped
+        .slice(1)
+        .flatMap((part) => {
+          const value = Number.parseInt(part, 16);
+          return [value >> 8, value & 255];
+        })
+        .join(".")
+    : canonical;
+}
 
 // 给开发者或监控系统提供服务健康状态。
 app.get("/api/health", (c) => c.json({ status: "ok" } satisfies HealthResponse));
@@ -45,8 +68,22 @@ app.post("/api/conversations/:id/stream", async (c) => {
   const question = body.question?.trim(); // 去掉首尾空格，拒绝空问题。
   if (!question) return c.json({ error: "question 为必填项" }, 400); // 缺少有效问题时返回请求错误。
 
-  // 问题先入库，即使模型调用失败，后台也能看到用户发过什么。
-  addMessage(conversationId, "user", question);
+  // 仅在 API 位于受信任的 Caddy 后面时读取它追加的最右侧地址。
+  const forwarded =
+    process.env.TRUST_CADDY_PROXY === "1"
+      ? c.req.header("X-Forwarded-For")?.split(",").at(-1)
+      : undefined;
+  const ip = normalizeIp(forwarded) ?? normalizeIp(c.env?.incoming?.socket.remoteAddress);
+  if (!ip) return c.json({ error: "暂时无法识别访问来源，请稍后再试。" }, 503);
+
+  const { accepted, retryAfterSeconds } = addQuestionWithinDailyLimit(conversationId, question, ip);
+  if (!accepted) {
+    c.header("Retry-After", String(retryAfterSeconds));
+    return c.json(
+      { error: `当前 IP 今日问答已达 ${dailyQuestionLimit} 次上限，请明天再试。` },
+      429,
+    );
+  }
 
   return streamSSE(c, async (stream) => {
     // 浏览器断开时也取消上游模型请求，避免继续生成无用内容。

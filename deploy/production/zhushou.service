@@ -11,6 +11,7 @@ WorkingDirectory=/srv/www/zhushou/backend/production
 EnvironmentFile=/srv/config/zhushou/production.env
 Environment=HOST=127.0.0.1
 Environment=PORT=13000
+Environment=TRUST_CADDY_PROXY=1
 Environment=DATABASE_PATH=/srv/www/zhushou/data/knowledge.db
 ExecStart=/usr/local/bin/bun /srv/www/zhushou/backend/production/index.js
 Restart=on-failure

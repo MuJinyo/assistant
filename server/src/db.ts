@@ -50,6 +50,13 @@ database.exec(`
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
 
+  CREATE TABLE IF NOT EXISTS daily_question_usage (
+    day_start INTEGER NOT NULL,
+    ip TEXT NOT NULL,
+    used INTEGER NOT NULL,
+    PRIMARY KEY (day_start, ip)
+  );
+
   -- 后台按会话和消息时间读取数据，给这两个常用查询加索引。
   CREATE INDEX IF NOT EXISTS messages_conversation_id_idx ON messages(conversation_id);
   CREATE INDEX IF NOT EXISTS feedback_message_id_idx ON feedback(message_id);
@@ -68,6 +75,36 @@ export function addMessage(conversationId: string, role: MessageRole, content: s
     .prepare("INSERT INTO messages (id, conversation_id, role, content) VALUES (?, ?, ?, ?)")
     .run(id, conversationId, role, content);
   return id;
+}
+
+export const dailyQuestionLimit = 10;
+const dayMs = 24 * 60 * 60 * 1000;
+const utcPlusEightMs = 8 * 60 * 60 * 1000;
+
+export function addQuestionWithinDailyLimit(conversationId: string, question: string, ip: string) {
+  const now = Date.now();
+  const dayStart = Math.floor((now + utcPlusEightMs) / dayMs) * dayMs - utcPlusEightMs;
+  const nextDay = dayStart + dayMs;
+  // 额度和问题一起提交。写入问题失败时回滚额度，并发请求也不会超发。
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    const result = database
+      .prepare(`
+        INSERT INTO daily_question_usage (day_start, ip, used) VALUES (?, ?, 1)
+        ON CONFLICT (day_start, ip) DO UPDATE SET used = used + 1 WHERE used < ?
+      `)
+      .run(dayStart, ip, dailyQuestionLimit);
+    const accepted = Number(result.changes) === 1;
+    if (accepted) {
+      addMessage(conversationId, "user", question);
+      database.prepare("DELETE FROM daily_question_usage WHERE day_start < ?").run(dayStart);
+    }
+    database.exec("COMMIT");
+    return { accepted, retryAfterSeconds: Math.ceil((nextDay - now) / 1000) };
+  } catch (error) {
+    database.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 export function getConversationMessages(conversationId: string) {
